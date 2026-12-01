@@ -20,7 +20,7 @@ int GuiApplication::RunUnattended(void* stop_event) {
   if (!ProcessIdToSessionId(GetCurrentProcessId(), &session) || session == 0)
     return 1;
 
-  path_manager_ = std::make_unique<PathManager>("CrossDesk");
+  path_manager_ = std::make_unique<PathManager>("NextDesk");
   const auto root = UnattendedDataPath();
   std::string identity_error;
   shared_identity_ = SharedHostIdentity::AcquireHost(identity_error);
@@ -38,6 +38,10 @@ int GuiApplication::RunUnattended(void* stop_event) {
   ScopedWinRtApartment apartment;
   if (!apartment.ready()) return 1;
   config_center_ = std::make_unique<ConfigCenter>(cache_path_ + "/config.ini");
+  // The machine snapshot is authoritative across SYSTEM host restarts. Also
+  // require a usable local configuration before opening the admission gate.
+  ApplyIncomingControl(config_center_->IsIncomingControlAllowed() &&
+      ConfigCenter::SharedHostAllowsIncomingControl(shared_identity_->HostConfig()));
   InitializeTrustedDevices(shared_identity_->TrustedDevicesPath());
   if (config_center_->SetPrivacyScreen(false) != 0 ||
       config_center_->SetSaveRemotePreviews(false) != 0)

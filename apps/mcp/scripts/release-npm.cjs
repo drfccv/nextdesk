@@ -13,7 +13,7 @@ const harness = require('../integrations/deepseek-harness/package.json');
 const platforms = require('../../cli/npm/platforms.json');
 const { compareVersions } = require('../../cli/scripts/release-npm.cjs');
 const registry = 'https://registry.npmjs.org/';
-const repository = 'kunkundi/crossdesk';
+const repository = process.env.NEXTDESK_PUBLISH_REPOSITORY;
 
 function releasePlan() {
   assert(['true', 'false'].includes(process.env.RELEASE_DRY_RUN), 'Set RELEASE_DRY_RUN=true or false explicitly.');
@@ -35,6 +35,7 @@ function releasePlan() {
   const ref = process.env.GITHUB_REF || '';
   if (!dryRun) {
     assert.equal(process.env.GITHUB_ACTIONS, 'true', 'Real publishing must run in GitHub Actions.');
+    assert(repository, 'Set NEXTDESK_PUBLISH_REPOSITORY to the NextDesk release repository.');
     assert.equal(process.env.GITHUB_REPOSITORY, repository, 'Unexpected publishing repository.');
     assert(['push', 'workflow_dispatch'].includes(process.env.GITHUB_EVENT_NAME), 'Unsupported publishing event.');
     assert.equal(ref, `refs/tags/mcp-v${version}`, 'Publish only from the matching mcp-vVERSION tag.');

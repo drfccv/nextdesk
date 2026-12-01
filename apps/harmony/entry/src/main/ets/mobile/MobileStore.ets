@@ -10,7 +10,7 @@ import bridge from 'libcrossdesk.so';
 
 export interface RecentDevice {
   id: string; name: string; alias: string; groups: string[];
-  platform: string; remember: boolean; preview: string;
+  platform: string; remember: boolean; preview: string; wallpaper?: string;
 }
 export class MobileStore {
   private static trustLoading?: Promise<string>;
@@ -18,6 +18,7 @@ export class MobileStore {
   readonly directory: string;
   readonly previewDirectory: string;
   private previewEpoch: number = 0;
+  private wallpaperEpoch: number = 0;
   constructor(context: common.UIAbilityContext) {
     this.data = preferences.getPreferencesSync(context, { name: 'crossdesk_mobile' });
     this.directory = `${context.filesDir}/mobile`;
@@ -92,6 +93,10 @@ export class MobileStore {
           d.groups = Array.isArray(d.groups) ? d.groups : [];
           try { if (typeof d.preview !== 'string' || !d.preview.startsWith(`${this.previewDirectory}/`) || !fs.accessSync(d.preview)) d.preview = ''; }
           catch { d.preview = ''; }
+          try {
+            if (typeof d.wallpaper !== 'string' || !d.wallpaper.startsWith(`${this.previewDirectory}/`) ||
+                !fs.accessSync(d.wallpaper)) d.wallpaper = '';
+          } catch { d.wallpaper = ''; }
           return d;
         });
     } catch { return []; }
@@ -101,6 +106,7 @@ export class MobileStore {
     else await this.removeSecret(`password:${scope}:${device.id}`);
     const old = this.recent(scope), previous = old.find((d: RecentDevice) => d.id === device.id);
     device.preview = previous?.preview ?? '';
+    device.wallpaper = previous?.wallpaper ?? '';
     device.alias = previous?.alias ?? '';
     device.groups = previous?.groups ?? [];
     if (device.name === device.id && previous) device.name = previous.name;
@@ -108,6 +114,7 @@ export class MobileStore {
     this.put(`recent:${scope}`, JSON.stringify(next));
     for (const dropped of old.filter((d: RecentDevice) => !next.some((n: RecentDevice) => n.id === d.id))) {
       await this.removeSecret(`password:${scope}:${dropped.id}`); this.removePreview(dropped.preview);
+      this.removePreview(dropped.wallpaper ?? '');
     }
   }
   metadata(scope: string, id: string, name: string, platform: string): void {
@@ -129,7 +136,9 @@ export class MobileStore {
   async delete(scope: string, id: string): Promise<void> {
     await this.removeSecret(`password:${scope}:${id}`);
     const old = this.recent(scope); this.put(`recent:${scope}`, JSON.stringify(old.filter((d: RecentDevice) => d.id !== id)));
-    this.removePreview(old.find((d: RecentDevice) => d.id === id)?.preview ?? '');
+    const entry = old.find((d: RecentDevice) => d.id === id);
+    this.removePreview(entry?.preview ?? '');
+    this.removePreview(entry?.wallpaper ?? '');
   }
   private removePreview(path: string): void {
     if (!path.startsWith(`${this.previewDirectory}/`)) return;
@@ -137,10 +146,20 @@ export class MobileStore {
   }
   clearPreviews(): void {
     this.previewEpoch++;
+    this.clearImages(false);
+  }
+  clearWallpapers(): void {
+    this.wallpaperEpoch++;
+    this.clearImages(true);
+  }
+  private clearImages(wallpaper: boolean): void {
     let names: string[] = [];
     try { names = fs.listFileSync(this.previewDirectory); } catch { /* The system may already have cleared the cache. */ }
-    for (const name of names) this.removePreview(`${this.previewDirectory}/${name}`);
+    for (const name of names) {
+      if (/\.wallpaper\.jpg(?:\.tmp)?$/.test(name) === wallpaper) this.removePreview(`${this.previewDirectory}/${name}`);
+    }
   }
+  wallpapersEnabled(): boolean { return this.flag('consent') && this.flag('showDeviceWallpaper', true); }
   discardRaw(path: string): void {
     if (!path.startsWith(`${this.previewDirectory}/preview-`) || !/^preview-[0-9]+-[0-9]+\.rgba$/.test(path.substring(this.previewDirectory.length + 1))) return;
     try { fs.unlinkSync(path); } catch { /* Already removed. */ }
@@ -148,6 +167,36 @@ export class MobileStore {
   discardOutgoing(path: string): void {
     if (!path.startsWith(`${this.directory}/outgoing/`) || path.substring(this.directory.length + 10).includes('/')) return;
     try { fs.unlinkSync(path); } catch { /* Already removed. */ }
+  }
+  async saveWallpaper(scope: string, id: string, encoded: string): Promise<void> {
+    if (!this.wallpapersEnabled() || encoded.length > 43692) return;
+    const epoch = this.wallpaperEpoch;
+    const jpeg = new util.Base64Helper().decodeSync(encoded);
+    const count = jpeg.length;
+    if (count < 4 || count > 32 * 1024 || jpeg[0] !== 255 || jpeg[1] !== 216 ||
+        jpeg[count - 2] !== 255 || jpeg[count - 1] !== 217) return;
+    const bytes = new ArrayBuffer(count);
+    new Uint8Array(bytes).set(jpeg);
+    const source = image.createImageSource(bytes);
+    if (!source) return;
+    try {
+      const info = await source.getImageInfo();
+      if (info.size.width < 1 || info.size.width > 960 || info.size.height < 1 || info.size.height > 960) return;
+      const decoded = await source.createPixelMap();
+      decoded.release();
+    } finally { source.release(); }
+    const destination = `${this.previewDirectory}/${await MobileStore.hash(`${scope}:${id}`)}.wallpaper.jpg`;
+    if (epoch !== this.wallpaperEpoch || !this.wallpapersEnabled()) return;
+    const entries = this.recent(scope), target = entries.find((d: RecentDevice) => d.id === id);
+    if (!target) return;
+    const temporary = `${destination}.tmp`;
+    try {
+      const file = fs.openSync(temporary, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
+      try { if (fs.writeSync(file.fd, bytes) !== count) return; } finally { fs.closeSync(file); }
+      fs.renameSync(temporary, destination);
+      target.wallpaper = destination;
+      this.put(`recent:${scope}`, JSON.stringify(entries));
+    } finally { this.removePreview(temporary); }
   }
   async savePreview(scope: string, id: string, raw: string): Promise<void> {
     if (!raw.startsWith(`${this.previewDirectory}/preview-`) || !/^preview-[0-9]+-[0-9]+\.rgba$/.test(raw.substring(this.previewDirectory.length + 1))) return;

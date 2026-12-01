@@ -37,7 +37,8 @@ class VirtualDisplayProvisioner {
   // True when Release() has something to undo. Read on the owner's thread
   // after the provisioning worker has been joined.
   bool NeedsRelease() const {
-    return active() || pending_helper_release_ || plugged_locally_ > 0;
+    return active() || vdd_active_ || pending_helper_release_ ||
+           plugged_locally_ > 0;
   }
   // Makes a blocking Acquire() return early with "cancelled" at its next poll
   // (helper install/plug can take up to two minutes).
@@ -48,6 +49,11 @@ class VirtualDisplayProvisioner {
   bool AcquireViaHelper(VirtualDisplayMode mode, std::string* error,
                         bool* helper_reachable);
   bool AcquireLocally(VirtualDisplayMode mode, std::string* error);
+  // Preferred path when the Virtual Display Driver package is installed: an
+  // indirect display hands the compositor's frame straight to the encoder, so
+  // it is not limited to the readback rate a user-mode USB-monitor driver
+  // reaches.
+  bool AcquireViaVdd(VirtualDisplayMode mode, std::string* error);
   bool Cancelled() const { return cancel_.load(std::memory_order_relaxed); }
 
   // Acquire/Release run on the owner's provisioning worker; active() and
@@ -59,6 +65,10 @@ class VirtualDisplayProvisioner {
   bool pending_helper_release_ = false;
   // Monitors plugged by this process (helper-plugged ones are tracked there).
   int plugged_locally_ = 0;
+  // Set when the monitor came from the Virtual Display Driver, which Release()
+  // removes by disabling the driver device.
+  bool vdd_active_ = false;
+  std::wstring vdd_display_name_;
 };
 
 }  // namespace crossdesk

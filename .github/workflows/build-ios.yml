@@ -48,6 +48,7 @@ jobs:
       version: ${{ steps.ios_version.outputs.version }}
     env:
       GITHUB_TOKEN: ${{ github.token }}
+      NEXTDESK_SOURCE_URL: ${{ github.server_url }}/${{ github.repository }}
       CROSSDESK_SOURCE_TAG: ${{ inputs.source_tag || '' }}
       IOS_DEPLOYMENT_TARGET: "16.0"
       EXPECTED_IOS_SDK: "27.1"

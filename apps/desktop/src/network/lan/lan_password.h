@@ -24,6 +24,7 @@ void CheckSupport();
 std::optional<DevicePasswordRecord> Hash(const std::string& password);
 // LAN accepts only current Argon2id records. Older LAN records are migrated
 // locally from the encrypted password before connections are accepted.
+// A derivation failure throws; it is not a password mismatch.
 bool Verify(const DevicePasswordRecord& record, const std::string& password);
 bool IsCurrent(const DevicePasswordRecord& record);
 }  // namespace DevicePassword

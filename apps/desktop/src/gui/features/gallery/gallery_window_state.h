@@ -20,6 +20,8 @@ struct WindowState {
   bool wall_maximized = false;
   // Store client dimensions in logical pixels, independent of the display DPI.
   std::optional<slint::LogicalSize> wall_size;
+  // The main window is resizable too; remember the last normal size.
+  std::optional<slint::LogicalSize> connection_size;
   std::optional<slint::PhysicalPosition> wall_position, connection_position;
 
   void Observe(bool wall, slint::PhysicalPosition position,
@@ -30,6 +32,12 @@ struct WindowState {
       return;
     if (!wall) {
       connection_position = position;
+      if (!fullscreen && !maximized &&
+          !IsUndersized(size, scale, compact_height, compact_width)) {
+        const float normal_scale = std::max(scale, 1.0f);
+        connection_size = slint::LogicalSize(slint::Size<float>{
+            size.width / normal_scale, size.height / normal_scale});
+      }
       return;
     }
     if (!fullscreen && !maximized &&
@@ -58,10 +66,9 @@ struct WindowState {
     // Display mode/DPI changes can enlarge the fixed connection window as
     // well as shrink it. Restore both directions at the current scale; the
     // resizable gallery only needs recovery below its minimum dimensions.
-    const bool mismatch =
-        wall ? IsUndersized(size, scale, compact_height, compact_width)
-             : !SameSize(size, RestoreSize(false, scale, compact_height,
-                                          compact_width));
+    // Both windows are resizable: only recover a size below the minimum
+    // instead of forcing every user resize back to the stored target.
+    const bool mismatch = IsUndersized(size, scale, compact_height, compact_width);
     if (!mismatch)
       return false;
     if (wall) {
@@ -78,13 +85,23 @@ struct WindowState {
 
   slint::PhysicalSize RestoreSize(bool wall, float scale,
                                   float compact_height = 486,
-                                  float compact_width = 640) const {
-    const float width =
-        wall && wall_size ? std::max(compact_width, wall_size->width)
-                          : compact_width;
-    const float height = wall && wall_size
-                             ? std::max(compact_height, wall_size->height)
-                             : compact_height;
+                                  float compact_width = 640,
+                                  float design_height = 680,
+                                  float design_width = 1040) const {
+    float width = compact_width;
+    float height = compact_height;
+    if (wall) {
+      if (wall_size) {
+        width = std::max(compact_width, wall_size->width);
+        height = std::max(compact_height, wall_size->height);
+      }
+    } else if (connection_size) {
+      width = std::max(compact_width, connection_size->width);
+      height = std::max(compact_height, connection_size->height);
+    } else {
+      width = std::max(compact_width, design_width);
+      height = std::max(compact_height, design_height);
+    }
     scale = std::max(scale, 1.0f);
     return slint::PhysicalSize(
         slint::Size<uint32_t>{uint32_t(std::lround(width * scale)),

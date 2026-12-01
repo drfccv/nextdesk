@@ -16,3 +16,10 @@ xcuserdata/
 
 # CLI npm dependencies
 node_modules/
+
+# Local build and signing artifacts
+__pycache__/
+/apps/desktop/resources/windows/vdd/.prepared
+/apps/desktop/resources/windows/vdd/driver/
+/apps/desktop/resources/windows/vdd/nefcon/
+/apps/desktop/scripts/windows/*-win-x64-*.exe

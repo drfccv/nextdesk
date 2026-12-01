@@ -10,7 +10,7 @@ export global FeedbackStrings {
     in-out property <string> github: "Give feedback on GitHub";
     in-out property <string> github-hint: "Report a problem or suggest an improvement.";
     in-out property <string> export: "Export diagnostic logs";
-    in-out property <string> export-hint: "Save CrossDesk and MiniRTC logs with basic version information as a ZIP file.";
+    in-out property <string> export-hint: "Save NextDesk and MiniRTC logs with basic version information as a ZIP file.";
     in-out property <string> exporting: "Exporting…";
     in-out property <string> attachment-hint: "Attach the exported ZIP log archive to your GitHub issue to help us investigate.";
     in-out property <string> close: "Close";
@@ -18,6 +18,7 @@ export global FeedbackStrings {
 
 export component FeedbackPanel inherits SettingsDialog {
     in property <bool> exporting: false;
+    in property <bool> github-enabled: false;
     in property <string> status;
     in property <bool> succeeded: false;
     in property <string> saved-path;
@@ -39,14 +40,14 @@ export component FeedbackPanel inherits SettingsDialog {
             width: parent.width; height: self.preferred-height;
             padding: 0px; padding-right: 22px; spacing: 16px;
             AboutNavigationGroup {
-                AboutNavigationRow {
+                if root.github-enabled: AboutNavigationRow {
                     grouped: true;
                     title: FeedbackStrings.github;
                     subtitle: FeedbackStrings.github-hint;
                     external: true;
                     clicked => { root.open-github(); }
                 }
-                AboutRowSeparator { }
+                if root.github-enabled: AboutRowSeparator { }
                 AboutNavigationRow {
                     grouped: true;
                     title: root.exporting ? FeedbackStrings.exporting : FeedbackStrings.export;
@@ -55,7 +56,7 @@ export component FeedbackPanel inherits SettingsDialog {
                     clicked => { root.export-logs(); }
                 }
             }
-            Text {
+            if root.github-enabled: Text {
                 text: FeedbackStrings.attachment-hint;
                 color: WorkbenchStyle.muted;
                 font-size: 12px; wrap: word-wrap;

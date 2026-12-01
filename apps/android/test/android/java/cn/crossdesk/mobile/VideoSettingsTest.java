@@ -19,4 +19,45 @@ public class VideoSettingsTest {
         id=state.begin(second);state.setSupported(false);state.receive(second,id,true);state.expire(id);same(first,state.selection);assertFalse(state.failed);assertFalse(state.pending);
     }
 
+    @Test public void onlyConfirmedManualSettingsAreSaved() throws Exception {
+        java.util.List<RemoteVideoSettings.Values> saved = new java.util.ArrayList<>();
+        RemoteVideoSettings state = new RemoteVideoSettings(1);
+        RemoteVideoSettings.Values fast = new RemoteVideoSettings.Values(2,120,1);
+        state.restore(first, saved::add);
+        state.hostInfo(new org.json.JSONObject().put("supports_video_settings", true)
+            .put("video_frame_rates", new org.json.JSONArray("[120,90,60,30,90,999]")));
+        assertArrayEquals(new int[]{30,60,90,120}, state.frameRates());
+        state.receive(first.status(state.begin(state.initialRequest()), true));
+        assertTrue(saved.isEmpty());
+        long previous = state.begin(fast, RemoteVideoSettings.FRAME_RATE);
+        long latest = state.begin(fast, RemoteVideoSettings.QUALITY);
+        state.receive(fast.status(previous, true));
+        assertTrue(saved.isEmpty());
+        state.receive(fast.status(latest, true));
+        assertEquals(1, saved.size());
+        same(new RemoteVideoSettings.Values(2,120,2), saved.get(0));
+        long rejected = state.begin(second, RemoteVideoSettings.FRAME_RATE);
+        state.receive(second.status(rejected, false));
+        long expired = state.begin(second, RemoteVideoSettings.FRAME_RATE);
+        state.expire(expired);
+        state.receive(second.status(expired, true));
+        assertEquals(1, saved.size());
+    }
+
+    @Test public void legacyHostFallbackPreservesSavedHighFrameRate() throws Exception {
+        java.util.List<RemoteVideoSettings.Values> saved = new java.util.ArrayList<>();
+        RemoteVideoSettings state = new RemoteVideoSettings(1);
+        RemoteVideoSettings.Values fast = new RemoteVideoSettings.Values(1,90,2);
+        state.restore(fast, saved::add);
+        state.hostInfo(new org.json.JSONObject().put("supports_video_settings", true));
+        assertArrayEquals(new int[]{30,60}, state.frameRates());
+        assertEquals(-1, state.begin(fast, RemoteVideoSettings.FRAME_RATE));
+        RemoteVideoSettings.Values fallback = state.initialRequest();
+        assertEquals(60, fallback.frameRate);
+        state.receive(fallback.status(state.begin(fallback), true));
+        assertTrue(saved.isEmpty());
+        state.receive(second.status(state.begin(second, RemoteVideoSettings.QUALITY), true));
+        assertEquals(1, saved.size());
+        same(new RemoteVideoSettings.Values(0,90,2), saved.get(0));
+    }
 }

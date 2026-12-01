@@ -34,6 +34,9 @@ class DisplayInfo {
 
   void* handle = nullptr;
   std::string name = "";
+  // Name the monitor reports over EDID, e.g. "DELL U2720Q". Empty on backends
+  // and panels that expose none, in which case the UI falls back to `name`.
+  std::string friendly_name = "";
   bool is_primary = false;
   int left = 0;
   int top = 0;

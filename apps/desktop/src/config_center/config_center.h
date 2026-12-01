@@ -65,6 +65,7 @@ class ConfigCenter {
   int SetPrivacyBlackScreen(bool enabled);
   int SetLockOnDisconnect(bool enabled);
   int SetTrustedDevicesOnly(bool enabled);
+  int SetAllowIncomingControl(bool allowed);
   int SetSaveRemotePreviews(bool enabled);
   int SetPauseVideoWhenMinimized(bool enabled);
   int SetInputSensitivity(const std::string& device, int mouse_percent, int wheel_percent);
@@ -97,6 +98,9 @@ class ConfigCenter {
   bool IsPrivacyBlackScreen() const { return privacy_black_screen_.load(); }
   bool IsLockOnDisconnect() const;
   bool IsTrustedDevicesOnly() const;
+  bool IsIncomingControlAllowed() const { return allow_incoming_control_.load(); }
+  // Reads the ingress setting from an authoritative Windows machine snapshot.
+  static bool SharedHostAllowsIncomingControl(const std::string& contents);
   bool IsSaveRemotePreviews() const;
   bool IsPauseVideoWhenMinimized() const;
   int GetMouseSensitivityPercent() const { return mouse_sensitivity_percent_.load(); }
@@ -109,8 +113,9 @@ class ConfigCenter {
   int Load();
   int Save();
   // Only connection/admission preferences cross into the SYSTEM host profile.
-  std::string ExportSharedHostConfig() const;
-  int ApplySharedHostConfig(const std::string& contents);
+  std::string ExportSharedHostConfig(
+      std::optional<bool> ingress_override = std::nullopt) const;
+  int ApplySharedHostConfig(const std::string& contents, bool import_ingress = true);
 
  private:
   int CommitIni(bool warn_only = false);
@@ -144,6 +149,7 @@ class ConfigCenter {
   std::atomic<bool> privacy_black_screen_{false};
   std::atomic<bool> lock_on_disconnect_{true};
   std::atomic<bool> trusted_devices_only_{false};
+  std::atomic<bool> allow_incoming_control_{false};
   std::atomic<bool> save_remote_previews_{true};
   std::atomic<bool> pause_video_when_minimized_{true};
   std::atomic<int> mouse_sensitivity_percent_{100};

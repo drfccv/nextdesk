@@ -6,6 +6,9 @@ export class MobileTheme {
   static readonly ink: string = '#1C1C1E';
   static readonly secondary: string = '#737378';
   static readonly line: string = '#E2E2E7';
+  static readonly segmentFill: string = '#E9E9EE';
+  static readonly segmentHeight: number = 32;
+  static readonly segmentRadius: number = 9;
   static readonly blue: string = '#2E7ADB';
   static readonly red: string = '#FF3B30';
   static readonly green: string = '#248A3D';
@@ -125,7 +128,8 @@ export struct MobileSegment {
             .onClick(() => this.changed(index))
         }, (label: string) => label)
       }.padding({ left: 2, right: 2 }).width('100%')
-    }.height(32).width('100%').backgroundColor('#E9E9EE').borderRadius(9).opacity(this.available ? 1 : 0.5)
+    }.height(MobileTheme.segmentHeight).width('100%').backgroundColor(MobileTheme.segmentFill).borderRadius(MobileTheme.segmentRadius)
+      .opacity(this.available ? 1 : 0.5)
       .onAreaChange((_old: Area, next: Area) => this.viewWidth = Number(next.width))
   }
 }

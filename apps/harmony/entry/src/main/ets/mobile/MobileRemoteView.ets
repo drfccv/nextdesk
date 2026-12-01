@@ -5,12 +5,16 @@ import { ResolutionMode, resolutionLabel } from './RemoteDisplayResolutions';
 import { MobileController, MobileState } from './MobileController';
 import { RemoteViewport, MouseInput, TouchInput, TouchPoint, clamp, NetworkStatistics, Traffic, asciiKey } from './ControllerModels';
 import { MobileTheme, MobileSegment, MobileIcon, MobileIconButton } from './MobileWidgets';
+import { NetworkPanel } from './NetworkPanel';
 
 interface KeyRow { keys: string[]; }
 const mouseBarWidth: number = 140;
 const mouseBarHeight: number = 68;
+// Matches the MiniRTC transport limit.
+const maxBitrateMbps: number = 100;
 @Component
 export struct MobileRemoteView {
+  @Prop pageDuration: number = 300;
   @ObjectLink @Watch('stateChanged') state: MobileState;
   controller?: MobileController;
   @State private viewWidth: number = 1;
@@ -54,6 +58,19 @@ export struct MobileRemoteView {
   });
   private touches: TouchInput = new TouchInput(this.viewport, this.mouse);
   private longTimer: number = -1;
+  private touchSeq: number = 0;
+  @State private bitrateDragMbps: number = -1;
+  @State private netVideo: Traffic = { inbound: -1, outbound: -1, loss: -1 };
+  @State private netAudio: Traffic = { inbound: -1, outbound: -1, loss: -1 };
+  @State private netData: Traffic = { inbound: -1, outbound: -1, loss: -1 };
+  @State private netTotal: Traffic = { inbound: -1, outbound: -1, loss: -1 };
+  @State private netFpsText: string = '—';
+  @State private netLatencyText: string = '—';
+  @State private netRttText: string = '—';
+  @State private netMode: number = -1;
+  @State private netTick: number = 0;
+  @State private netResolutionText: string = '—';
+  private netTimer: number = -1;
   private lastReset: number = -1;
   private lastWidth: number = 0;
   private lastHeight: number = 0;
@@ -80,7 +97,29 @@ export struct MobileRemoteView {
     if (item.service) this.controller?.sas(); else this.controller?.chord(item.key, item.modifiers);
   }
   private manageShortcuts(): void { this.controller?.release(); this.menu = ''; this.shortcutManager = true; }
-  aboutToDisappear(): void { this.release(); if (this.controller) this.controller.releaseInput = () => {}; this.controller?.surface('0'); }
+  aboutToDisappear(): void { if (this.netTimer >= 0) clearInterval(this.netTimer); this.release(); if (this.controller) this.controller.releaseInput = () => {}; this.controller?.surface('0'); }
+  private tickNetwork(): void {
+    if (this.menu !== 'network') {
+      if (this.netTimer >= 0) { clearInterval(this.netTimer); this.netTimer = -1; }
+      return;
+    }
+    const now = this.controller?.now() ?? 0;
+    const report = this.controller?.network.current(now);
+    const empty: Traffic = { inbound: -1, outbound: -1, loss: -1 };
+    // Copy into local state: the panel only rebuilds from this component's own
+    // @State, not from mutations on the shared controller object.
+    this.netVideo = report?.video ?? empty;
+    this.netAudio = report?.audio ?? empty;
+    this.netData = report?.data ?? empty;
+    this.netTotal = report?.total ?? empty;
+    this.netFpsText = `${this.controller?.network.fps(now) ?? '—'}`;
+    this.netLatencyText = NetworkStatistics.delay(this.controller?.network.latency(now) ?? -1);
+    this.netRttText = NetworkStatistics.delay(now - (this.controller?.network.rttTime ?? 0) < 3000 ? this.controller?.network.rtt ?? -1 : -1);
+    this.netMode = report?.mode ?? -1;
+    this.netTick++;
+    this.netResolutionText = this.state.hasFrame ? `${this.state.width} × ${this.state.height}` : '—';
+    if (this.netTimer < 0) this.netTimer = setInterval(() => this.tickNetwork(), 250);
+  }
   private stateChanged(): void {
     if (!this.state.ready || this.state.modal === 'privacyUnlock') this.shortcutManager = false;
     if (this.shortcutPlatform !== this.state.platform) {
@@ -97,6 +136,7 @@ export struct MobileRemoteView {
     }
   }
   private release(): void {
+    if (this.state.touchMode) this.controller?.touch(++this.touchSeq, 4, [], [], [], []);
     this.touches.cancel(); this.leftHeld = this.rightHeld = false; this.modifiers = []; this.wheelOffset = 0;
     if (this.longTimer >= 0) clearTimeout(this.longTimer); this.longTimer = -1;
   }
@@ -108,8 +148,25 @@ export struct MobileRemoteView {
   private updateCursor(): void {
     this.cursorX = this.viewport.left() + this.mouse.x * this.viewport.width(); this.cursorY = this.viewport.top() + this.mouse.y * this.viewport.height();
   }
+  private sendTouch(event: TouchEvent): void {
+    const phase = event.type === TouchType.Down ? 1 : event.type === TouchType.Move ? 2 : event.type === TouchType.Up ? 3 : 4;
+    if (phase === 4) { this.controller?.touch(++this.touchSeq, 4, [], [], [], []); return; }
+    // Start and end announce only the contact that changed; Move carries every
+    // contact so a two-finger gesture reaches the host as one atomic frame.
+    const contacts = phase === 2 ? event.touches : event.changedTouches;
+    const count = Math.min(contacts.length, 10);
+    if (count <= 0) return;
+    const ids: number[] = []; const xs: number[] = []; const ys: number[] = []; const ps: number[] = [];
+    for (let index = 0; index < count; index++) {
+      const point = contacts[index];
+      ids.push(point.id); xs.push(clamp(this.viewport.x(point.x), 0, 1)); ys.push(clamp(this.viewport.y(point.y), 0, 1));
+      ps.push(0.5);
+    }
+    this.controller?.touch(++this.touchSeq, phase, ids, xs, ys, ps);
+  }
   private touch(event: TouchEvent): void {
     if (event.source === SourceType.Mouse) return;
+    if (this.state.touchMode) { this.sendTouch(event); return; }
     const kind = event.type === TouchType.Down ? 'down' : event.type === TouchType.Move ? 'move' : event.type === TouchType.Up ? 'up' : 'cancel';
     if (kind === 'down') {
       this.touches.begin(); if (this.longTimer >= 0) clearTimeout(this.longTimer);
@@ -168,22 +225,46 @@ export struct MobileRemoteView {
       this.mouseVisible = !this.mouseVisible; this.menu = '';
     }
     if (index === 3) { this.state.modal = 'displays'; this.menu = ''; }
-    if (index === 4) this.menu = 'video';
+    if (index === 4) { this.bitrateDragMbps = -1; this.menu = 'video'; }
     if (index === 5) this.controller?.mute();
     if (index === 6) this.controller?.chooseFile();
-    if (index === 7) this.menu = 'network';
+    if (index === 7) { this.menu = 'network'; this.tickNetwork(); }
     if (index === 8) this.controller?.sas();
     if (index === 9) { this.state.modal = 'clipboard'; this.menu = ''; }
     if (index === 10) this.controller?.togglePrivacy();
+    if (index === 11) {
+      const enable = !this.state.touchMode;
+      this.mouseVisible = !enable;
+      this.controller?.setTouchMode(enable);
+      this.menu = '';
+    }
+  }
+  private bitrateMbps(): number {
+    return this.bitrateDragMbps >= 0 ? this.bitrateDragMbps : Math.round(this.state.bitrateKbps / 1000);
+  }
+  private bitrateLabel(): string {
+    const mbps = this.bitrateMbps();
+    return mbps > 0 ? `${mbps} Mbps` : tr("自动");
+  }
+  private changeBitrate(value: number, mode: SliderChangeMode): void {
+    const mbps = clamp(Math.round(value), 0, maxBitrateMbps);
+    if (mode === SliderChangeMode.Moving) {
+      this.bitrateDragMbps = mbps;
+    } else if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click) {
+      const kbps = mbps * 1000;
+      if (kbps !== this.state.bitrateKbps) this.controller?.setBitrate(kbps);
+      this.bitrateDragMbps = -1;
+    }
   }
   private labels(): string[] {
-    return [tr("键盘"), this.state.relative ? tr("相对鼠标") : tr("绝对鼠标"), this.mouseVisible ? tr("收起鼠标") : tr("虚拟鼠标"), tr("显示器"), tr("画面设置"), this.state.muted ? tr("静音") : tr("声音"), tr("发送文件"), tr("网络状态"), 'Ctrl+Alt+Del', tr("剪贴板"), this.state.privacyButtonTitle];
+    return [tr("键盘"), this.state.relative ? tr("相对鼠标") : tr("绝对鼠标"), this.mouseVisible ? tr("收起鼠标") : tr("虚拟鼠标"), tr("显示器"), tr("画面设置"), this.state.muted ? tr("静音") : tr("声音"), tr("发送文件"), tr("网络状态"), 'Ctrl+Alt+Del', tr("剪贴板"), this.state.privacyButtonTitle, this.state.touchMode ? tr("退出平板触控") : tr("平板触控")];
   }
   private controlIds(): number[] {
-    return [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10].filter((index: number) =>
-      (index !== 8 || this.state.platform === 'windows') && (index !== 10 || this.state.privacyVisible));
+    return [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].filter((index: number) =>
+      (index !== 8 || this.state.platform === 'windows') && (index !== 10 || this.state.privacyVisible) &&
+      (index !== 11 || this.state.supportsTouch));
   }
-  private icons(): string[] { return ['keyboard', 'mouse', 'mouse', 'display', 'sliders', this.state.muted ? 'muted' : 'audio', 'folder', 'chart', 'lock', 'clipboard', this.state.privacyEnabled ? 'eye_off' : 'eye']; }
+  private icons(): string[] { return ['keyboard', 'mouse', 'mouse', 'display', 'sliders', this.state.muted ? 'muted' : 'audio', 'folder', 'chart', 'lock', 'clipboard', this.state.privacyEnabled ? 'eye_off' : 'eye', 'mouse']; }
   private columns(): number { return this.viewHeight < 400 && this.viewWidth >= 400 ? 4 : 3; }
   private menuWidth(): number { return Math.max(1, Math.min(this.viewWidth - 16, this.columns() === 4 ? 380 : Math.max(280, Math.min(340, this.viewWidth - 160)))); }
   private menuX(): number { return clamp(this.orbX > this.viewWidth / 2 ? this.orbX - this.menuWidth() - 12 : this.orbX + 66, 8, this.viewWidth - this.menuWidth() - 8); }
@@ -332,52 +413,29 @@ export struct MobileRemoteView {
             MobileSegment({ labels: [tr("低"), tr("中"), tr("高")], selection: this.state.videoQuality,
               available: this.state.videoSupported, changed: (i: number) => this.controller?.updateVideo(0, i) })
             Text(tr("画面采集帧率")).fontSize(12).width('100%')
-            MobileSegment({ labels: ['30 fps', '60 fps'], selection: this.state.videoRate === 60 ? 1 : 0,
-              available: this.state.videoSupported, changed: (i: number) => this.controller?.updateVideo(1, i ? 60 : 30) })
+            MobileSegment({ labels: this.state.videoRates.map((rate: number) => `${rate} fps`),
+              selection: Math.max(0, this.state.videoRates.indexOf(this.state.videoRate)),
+              available: this.state.videoSupported, changed: (i: number) => this.controller?.updateVideo(1, this.state.videoRates[i]) })
+            Row({ space: 8 }) {
+              Text(tr("码率上限")).fontSize(12).layoutWeight(1)
+              Text(this.bitrateLabel()).fontSize(12).fontColor(MobileTheme.secondary)
+            }.width('100%')
+            Slider({ value: this.bitrateMbps(), min: 0, max: maxBitrateMbps, step: 1, style: SliderStyle.OutSet })
+              .sliderInteractionMode(SliderInteraction.SLIDE_AND_CLICK_UP)
+              .trackColor('#CCD0D9').selectedColor(MobileTheme.blue).trackThickness(4)
+              .blockColor(Color.White).blockBorderColor(MobileTheme.blue).blockBorderWidth(1).blockSize({ width: 16, height: 16 })
+              .width('100%').height(MobileTheme.segmentHeight).backgroundColor(MobileTheme.segmentFill).borderRadius(MobileTheme.segmentRadius)
+              .enabled(this.state.ready && !this.state.bitratePending)
+              .accessibilityText(tr("码率上限")).accessibilityDescription(this.bitrateLabel())
+              .onChange((mbps: number, mode: SliderChangeMode) => this.changeBitrate(mbps, mode))
             Text(tr("画面偏好")).fontSize(12).width('100%')
             MobileSegment({ labels: [tr("帧率优先"), tr("画质优先"), tr("平衡")], selection: this.state.videoSelectedPreference,
               available: this.state.videoSupported, changed: (i: number) => this.controller?.updateVideo(2, i) })
           } else {
-            Row({ space: 4 }) {
-              Text('').width(48)
-              Text(tr("接收")).fontSize(11).fontColor(MobileTheme.secondary).layoutWeight(1).textAlign(TextAlign.End)
-              Text(tr("发送")).fontSize(11).fontColor(MobileTheme.secondary).layoutWeight(1).textAlign(TextAlign.End)
-              Text(tr("丢包率")).fontSize(11).minFontSize(8).maxFontSize(11).maxLines(2).fontColor(MobileTheme.secondary).width(46).textAlign(TextAlign.End)
-            }.padding({ left: 4, right: 4 }).height(24).width('100%')
-            Column() {
-              this.NetworkRow(tr("视频"), this.controller?.network.current(this.state.networkTime)?.video)
-              this.NetworkRow(tr("音频"), this.controller?.network.current(this.state.networkTime)?.audio)
-              this.NetworkRow(tr("数据"), this.controller?.network.current(this.state.networkTime)?.data)
-              this.NetworkRow(tr("合计"), this.controller?.network.current(this.state.networkTime)?.total)
-            }.width('100%')
-            Divider().strokeWidth(0.5).color(MobileTheme.line).margin({ top: 2, bottom: 2 })
-            this.NetworkDetail(tr("帧率"), `${this.controller?.network.fps(this.state.networkTime) ?? '—'} FPS`)
-            this.NetworkDetail(tr("分辨率"), this.state.hasFrame ? `${this.state.width} × ${this.state.height}` : '—')
-            this.NetworkDetail(tr("画面延时"), NetworkStatistics.delay(this.controller?.network.latency(this.state.networkTime) ?? -1))
-            this.NetworkDetail(tr("连接延时（RTT）"), NetworkStatistics.delay(this.state.networkTime - (this.controller?.network.rttTime ?? 0) < 3000 ? this.controller?.network.rtt ?? -1 : -1))
-            if (this.controller?.network.current(this.state.networkTime)?.mode === 0
-              && this.controller?.network.report?.localEndpoint && this.controller?.network.report?.remoteEndpoint) {
-              Row({ space: 4 }) {
-                Text(tr("连接方式")).fontSize(12).fontColor(MobileTheme.secondary).layoutWeight(1)
-                Text(tr("P2P 直连")).fontSize(12).fontColor(MobileTheme.blue)
-                MobileIcon({ name: 'chevron', iconExtent: 13, color: MobileTheme.blue })
-                  .rotate({ angle: this.endpointsExpanded ? 90 : 0 })
-              }.width('100%').constraintSize({ minHeight: 28 })
-                .onClick(() => { this.endpointsExpanded = !this.endpointsExpanded; })
-                .onDisAppear(() => { this.endpointsExpanded = false; })
-              if (this.endpointsExpanded) {
-                this.NetworkCodec(tr("本端地址"), this.controller?.network.report?.localEndpoint || '—')
-                this.NetworkCodec(tr("对端地址"), this.controller?.network.report?.remoteEndpoint || '—')
-              }
-            } else {
-              this.NetworkDetail(tr("连接方式"), this.controller?.network.mode(this.state.networkTime) ?? '—')
-            }
-            this.NetworkDetail(tr("媒体加密"), this.controller?.network.current(this.state.networkTime) === undefined ? '—' : this.controller?.network.report?.srtp ? tr("SRTP 已启用") : tr("未启用"), this.controller?.network.current(this.state.networkTime)?.srtp === true)
-            this.NetworkCodec(tr("被控端编码器"), this.controller?.network.remoteEncoder || '—')
-            this.NetworkCodec(tr("控制端解码器"), this.controller?.network.report?.decoder || '—')
+            NetworkPanel({ controller: this.controller })
           }
         }.width('100%')
-      }.constraintSize({ maxHeight: Math.max(48, this.viewHeight - 132) }).width('100%').scrollBar(BarState.Off)
+      }.constraintSize({ maxHeight: Math.max(48, this.viewHeight - 132) }).width('100%').scrollBar(BarState.Off).edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
       Button(tr("断开连接"), { type: ButtonType.Normal }).fontSize(14).fontColor(Color.White).width('100%').height(34).borderRadius(8).backgroundColor(MobileTheme.red)
         .onClick(() => { this.release(); this.state.modal = 'disconnect'; this.menu = ''; this.keyboard = false; })
     }.padding(12).width(this.menuWidth()).backgroundColor(Color.White).borderRadius(18)
@@ -408,7 +466,7 @@ export struct MobileRemoteView {
                   .accessibilityText(`${item.title()}, ${item.chord()}`).onClick(() => this.sendShortcut(item))
               }, (item: RemoteShortcut) => item.id)
             }
-          }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).layoutWeight(1)
+          }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true }).layoutWeight(1)
         }
         Button('•••', { type: ButtonType.Normal }).width(44).height(44).padding(0).fontColor(MobileTheme.ink).backgroundColor(Color.Transparent)
           .accessibilityText(tr('更多快捷键')).onClick(() => { this.shortcutPanel = !this.shortcutPanel; this.modifiers = []; })
@@ -434,7 +492,7 @@ export struct MobileRemoteView {
         }.width('100%')
       })
       }.width('100%')
-      }.width('100%').constraintSize({ maxHeight: Math.max(31, this.viewHeight - 88) }).scrollBar(BarState.Off)
+      }.width('100%').constraintSize({ maxHeight: Math.max(31, this.viewHeight - 88) }).scrollBar(BarState.Off).edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
       }
     }.padding(5).width(this.keyboardWidth()).backgroundColor('#D1D6DE').borderRadius(12)
       .shadow({ radius: 20, color: '#33000000', offsetY: 5 })
@@ -492,11 +550,13 @@ export struct MobileRemoteView {
         .onKeyEvent((e: KeyEvent) => { if (this.shortcutManager) return false; if (e.type === KeyType.Down || e.type === KeyType.Up) { this.controller?.physicalKey(e.keyCode, e.type === KeyType.Down); return true; } return false; })
         .onBlur(() => this.controller?.release())
         .accessibilityText(tr("远程桌面：轻触点击、长按右键、双指捏合缩放、放大后双指拖动画面，原始比例下双指滚动"))
-      MobileIcon({ name: 'cursor', iconExtent: 24, color: '#000000' })
-        .position({ x: this.cursorX - 1, y: this.cursorY - 1 }).hitTestBehavior(HitTestMode.None)
+      if (!this.state.touchMode) {
+        MobileIcon({ name: 'cursor', iconExtent: 24, color: '#000000' })
+          .position({ x: this.cursorX - 1, y: this.cursorY - 1 }).hitTestBehavior(HitTestMode.None)
+      }
       if (this.menu) { Column() {}.width('100%').height('100%').onClick(() => this.menu = '') }
       if (this.keyboard) { this.Keyboard() }
-      if (this.mouseVisible && this.state.hasFrame) { this.MouseBar() }
+      if (this.mouseVisible && !this.state.touchMode && this.state.hasFrame) { this.MouseBar() }
       if (this.menu) { this.Menu() }
       Stack() {
         Image($r('app.media.mobile_brand')).width(46).height(46).objectFit(ImageFit.Cover).borderRadius(23).draggable(false).hitTestBehavior(HitTestMode.None)
@@ -505,7 +565,9 @@ export struct MobileRemoteView {
         .onTouch((e: TouchEvent) => this.orbTouch(e))
       if (this.shortcutManager) {
         RemoteShortcutManager({ store: this.shortcutStore, platform: RemoteShortcuts.platform(this.state.platform),
-          changed: () => this.refreshShortcuts(), close: () => { this.shortcutManager = false; this.refreshShortcuts(); } })
+          pageDuration: this.pageDuration, changed: () => this.refreshShortcuts(),
+          close: () => { this.shortcutManager = false; this.refreshShortcuts(); } })
+          .transition(TransitionEffect.OPACITY.animation({ duration: this.pageDuration, curve: Curve.EaseInOut }))
       }
     }.width('100%').height('100%').backgroundColor(Color.Black).clip(true)
       .onAreaChange((_old: Area, next: Area) => {

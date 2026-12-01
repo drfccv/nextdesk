@@ -9,6 +9,7 @@
 
 #include "platform.h"
 #include "rd_log.h"
+#include "wayland_portal_shared.h"
 
 namespace crossdesk {
 
@@ -25,8 +26,7 @@ int PlatformMouseController::Init(std::vector<DisplayInfo> display_info_list) {
       LOG_INFO("Mouse controller initialized with Wayland portal backend");
       return 0;
     }
-    LOG_WARN(
-        "Wayland mouse control init failed, falling back to X11/XTest backend");
+    return -1;  // Never inject into XWayland instead of the selected desktop.
   }
 
   display_ = XOpenDisplay(NULL);
@@ -80,6 +80,12 @@ int PlatformMouseController::Destroy() {
 
 unsigned PlatformMouseController::ReleasePressedButtons(unsigned mask) {
   mask &= 7;
+  if (use_wayland_portal_ && !IsSharedWaylandPortalSessionCurrent(
+                                 dbus_connection_, wayland_session_handle_)) {
+    // Closing the portal removes its virtual device and resets button state.
+    pressed_buttons_ = 0;
+    return mask;
+  }
   const unsigned pressed = pressed_buttons_ & mask;
   for (unsigned i = 0; i < 3; ++i) {
     const unsigned bit = 1u << i;

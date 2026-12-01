@@ -44,6 +44,8 @@ GuiRuntime::GuiRuntime()
             const bool keys_released =
                 keyboard_.ReleaseRemotePressedKeys(id, "input_queue_reset");
             const bool mouse_released = devices_.ReleaseRemoteMouseButtons(id);
+            // Contacts must not survive the controller that owns them.
+            devices_.ReleaseRemoteTouchPoints();
             std::lock_guard lock(remote_pointer_input_mutex_);
             last_remote_pointer_input_time_.erase(id);
             return keys_released && mouse_released ? InputOutcome::applied
@@ -144,6 +146,65 @@ void GuiRuntime::SendRemoteInput(const RemoteAction& action, float wheel_delta) 
   }
 }
 
+bool GuiRuntime::AllowIncomingControl() const {
+  return allow_incoming_control_.load();
+}
+
+void GuiRuntime::InitializeIncomingControl() {
+  if (!incoming_control_initialized_)
+    ApplyIncomingControl(config_center_ && config_center_->IsIncomingControlAllowed());
+}
+
+void GuiRuntime::ApplyIncomingControl(bool allowed) {
+  incoming_control_initialized_ = true;
+  const bool previously_allowed = allow_incoming_control_.exchange(allowed);
+  if (lan_ && lan_->ingress_allowed() != allowed) lan_->SetIngressAllowed(allowed);
+  if (allowed || !previously_allowed) return;
+#ifdef _WIN32
+  windows_rdp_handoff_allowed_->store(false);
+  pending_windows_service_sas_.store(false);
+  if (managed_host_frontend_) {
+    // SYSTEM owns transport teardown. Drop the frontend's mirrors now so a
+    // stale IPC epoch cannot revive their admission or user-session state.
+    std::vector<std::string> ids;
+    {
+      std::lock_guard lock(local_host_state_mutex_);
+      for (const auto& [id, _] : mirrored_controllers_) {
+        ids.push_back(id);
+        local_controller_info_.erase(id);
+      }
+      mirrored_controllers_.clear();
+    }
+    for (const auto& id : ids)
+      if (peer_events_) peer_events_->ApplyConnectionStatus(MiniRtcConnectionClosed, id);
+    local_host_status_.controllers_dirty = true;
+    return;
+  }
+#endif
+  // Reset only the dedicated host peer. It may have pending RTC connections
+  // that have not emitted a status callback yet. Outgoing viewers own their
+  // own peers; the normal tick restores host signaling/presence with ingress off.
+  CloseConnectionPeer();
+}
+
+bool GuiRuntime::SetAllowIncomingControl(bool allowed) {
+  if (!config_center_ || stopping_) return false;
+#ifdef _WIN32
+  if (managed_host_frontend_) {
+    pending_local_ingress_ = allowed;
+    ++local_ingress_request_;
+    local_ingress_sent_ = false;
+    // Stop local LAN ingress immediately; wait for SYSTEM before allowing it.
+    if (!allowed) ApplyIncomingControl(false);
+    return true;
+  }
+#endif
+  if (!allowed) ApplyIncomingControl(false);
+  if (config_center_->SetAllowIncomingControl(allowed) != 0) return false;
+  if (allowed) ApplyIncomingControl(true);
+  return true;
+}
+
 bool GuiRuntime::PrepareSharedGuiIdentity(bool import_existing) {
 #ifdef _WIN32
   if (!SupportsServiceAutostart() || shared_identity_) return true;
@@ -168,7 +229,10 @@ bool GuiRuntime::PrepareSharedGuiIdentity(bool import_existing) {
   }
   shared_identity_ = std::move(identity);
   managed_host_frontend_ = true;
-  StartCrossDeskService();
+  // Local LAN hosting must also wait for the authoritative SYSTEM policy;
+  // the snapshot may lag a runtime disable whose disk write failed.
+  ApplyIncomingControl(false);
+  StartNextDeskService();
 #else
   (void)import_existing;
 #endif
@@ -189,7 +253,7 @@ bool GuiRuntime::PublishSharedIdentity(bool include_config) {
   if (shared_identity_) {
     local_host_profile_dirty_ = true;
     std::string error;
-    if (!shared_identity_->Publish(include_config ? config_center_->ExportSharedHostConfig()
+    if (!shared_identity_->Publish(include_config ? config_center_->ExportSharedHostConfig(AllowIncomingControl())
                                                  : std::string{}, error)) {
       LOG_ERROR("Cannot synchronize the shared device identity: {}", error);
       return false;
@@ -204,9 +268,10 @@ bool GuiRuntime::PublishSharedIdentity(bool include_config) {
 int GuiRuntime::CreateConnectionPeer() {
   // Tick retries after the old peer's leave notification and socket shutdown.
   if (connection_peer_cleanup_.valid()) return 0;
+  InitializeIncomingControl();
   {
     std::unique_lock lock(remote_sessions_mutex_);
-    peer_events_ = std::make_shared<PeerEventHandler>(*this);
+    peer_events_ = std::make_shared<PeerEventHandler>(*this, true);
   }
   params_.use_cfg_file = false;
 
@@ -414,11 +479,12 @@ void GuiRuntime::HandleRecentConnections() {
           sessions.push_back(props);
     }
     for (const auto& props : sessions) {
-      std::string host_name;
+      std::string host_name, wallpaper;
       HostPlatform platform;
       {
         std::lock_guard lock(props->remote_version_mutex_);
         host_name = props->remote_host_name_;
+        wallpaper.swap(props->pending_wallpaper_);
         platform = props->recent_platform_;
       }
       // Record a successful connection before a preview or host info arrives.
@@ -435,10 +501,12 @@ void GuiRuntime::HandleRecentConnections() {
       if (thumbnail_->SaveToThumbnail(
               nullptr, 0, 0, record_id, host_name,
               props->remember_password_ ? props->remote_password_ : "",
-              platform, direct ? &target : nullptr) == 0)
+              platform, direct ? &target : nullptr) == 0) {
+        if (!wallpaper.empty()) thumbnail_->SaveWallpaper(record_id, wallpaper);
         reload_recent_connections_ = true;
-      else
+      } else {
         LOG_ERROR("Failed to save recent connection");
+      }
     }
   }
   if (session_cleanup_tasks_.empty() && reload_recent_connections_ && thumbnail_) {
@@ -453,7 +521,7 @@ void GuiRuntime::HandleRecentConnections() {
       recent_connection_ids_.clear();
       for (const auto &conn : recent_connections_) {
         if (conn.second.lan.device_id.empty())
-          recent_connection_ids_.push_back(conn.first);
+          recent_connection_ids_.push_back(conn.second.remote_id);
       }
       need_to_send_recent_connections_ = true;
     }

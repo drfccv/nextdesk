@@ -113,7 +113,8 @@ bool Verify(const DevicePasswordRecord& record, const std::string& password) {
   std::array<unsigned char, kSaltBytes> salt{};
   Unhex(record.salt, salt.data(), salt.size());
   const auto computed = Derive(password, salt);
-  return computed && computed->hash.size() == record.hash.size() &&
+  if (!computed) throw std::runtime_error("Cannot derive LAN password verifier");
+  return computed->hash.size() == record.hash.size() &&
          CRYPTO_memcmp(computed->hash.data(), record.hash.data(),
                        computed->hash.size()) == 0;
 }

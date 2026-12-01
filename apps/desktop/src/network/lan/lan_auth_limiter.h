@@ -67,7 +67,8 @@ class CredentialWorkLimiter {
     if (!source_limit_)
       throw std::invalid_argument("Credential source limit must be positive");
   }
-  int Admit(const std::string& source);
+  // Charge one unit for each verifier checked by this submission.
+  int Admit(const std::string& source, size_t units = 1);
 
  private:
   struct Window {

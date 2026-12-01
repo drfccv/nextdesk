@@ -9,8 +9,7 @@
 先克隆源码；已有仓库从根目录执行依赖准备和构建命令：
 
 ```sh
-git clone --recurse-submodules https://github.com/kunkundi/crossdesk.git
-cd crossdesk
+git submodule update --init --recursive
 ./apps/cli/scripts/prepare-deps.sh
 xmake f -y --CROSSDESK_BUILD_DESKTOP=n --CROSSDESK_BUILD_CLI=y --USE_CUDA=n -m release
 xmake build crossdesk-cli

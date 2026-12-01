@@ -49,6 +49,9 @@ class ScreenCapturer {
   // Append virtual methods to preserve existing WGC plugin vtable slots.
   // Backends without index reporting retain the default primary index.
   virtual int GetCurrentMonitorIndex() const { return 0; }
+  // Matches the captured display's refresh rate to the controller's requested
+  // frame rate. Backends without a switchable virtual output ignore it.
+  virtual bool SetCaptureDisplayRefreshRate(int) { return false; }
 };
 }  // namespace crossdesk
 #endif

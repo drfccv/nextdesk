@@ -16,6 +16,8 @@ struct pw_thread_loop;
 #include <atomic>
 #include <cstdint>
 #include <memory>
+#include <mutex>
+#include <filesystem>
 #include <string>
 #include <thread>
 #include <vector>
@@ -25,6 +27,7 @@ struct pw_thread_loop;
 namespace crossdesk {
 
 class LinuxCursorThemeMatcher;
+class WaylandEisInput;
 
 class ScreenCapturerWayland : public ScreenCapturer {
  public:
@@ -39,6 +42,8 @@ class ScreenCapturerWayland : public ScreenCapturer {
   int Destroy() override;
   int Start(bool show_cursor) override;
   int Stop() override;
+  bool Finished() const { return finished_.load(); }
+  bool Ready() const { return ready_.load(); }
 
   int Pause(int monitor_index) override;
   int Resume(int monitor_index) override;
@@ -49,8 +54,12 @@ class ScreenCapturerWayland : public ScreenCapturer {
   std::vector<DisplayInfo> GetDisplayInfoList() override;
 
  private:
-  bool CheckPortalAvailability() const;
   bool ConnectSessionBus();
+  bool DiscoverPortalCapabilities();
+  bool WatchPortalSession();
+  void StopWatchingPortalSession();
+  bool PortalSessionIsOpen();
+  void PublishPortalSession();
   bool CreatePortalSession();
   bool SelectPortalDevices();
   bool SelectPortalSource();
@@ -58,6 +67,7 @@ class ScreenCapturerWayland : public ScreenCapturer {
   bool StartPortalSession();
   bool EnsurePipeWireRuntimeAvailable() const;
   bool OpenPipeWireRemote();
+  bool ConnectPortalEis();
   bool SetupPipeWireStream(bool relaxed_connect, PipeWireConnectMode mode);
 
   void Run();
@@ -73,6 +83,8 @@ class ScreenCapturerWayland : public ScreenCapturer {
 
   std::thread thread_;
   std::atomic<bool> running_{false};
+  std::atomic<bool> finished_{false};
+  std::atomic<bool> ready_{false};
   std::atomic<bool> paused_{false};
   std::atomic<int> monitor_index_{0};
   std::atomic<bool> pipewire_format_ready_{false};
@@ -82,10 +94,13 @@ class ScreenCapturerWayland : public ScreenCapturer {
   std::atomic<bool> show_cursor_{true};
   int fps_ = 60;
   cb_desktop_data callback_ = nullptr;
+  std::mutex displays_mutex_;
   std::vector<DisplayInfo> display_info_list_;
 
   DBusConnection* dbus_connection_ = nullptr;
   std::string session_handle_;
+  std::string stream_mapping_id_;
+  std::shared_ptr<WaylandEisInput> eis_;
   std::string display_name_ = "WAYLAND0";
   uint32_t pipewire_node_id_ = 0;
   int pipewire_fd_ = -1;
@@ -97,8 +112,12 @@ class ScreenCapturerWayland : public ScreenCapturer {
   void* stream_listener_ = nullptr;
   bool pipewire_initialized_ = false;
   bool pipewire_thread_loop_started_ = false;
-  bool pointer_granted_ = false;
-  bool shared_session_registered_ = false;
+  uint32_t requested_devices_ = 0;
+  uint32_t granted_devices_ = 0;
+  uint32_t remote_desktop_version_ = 0;
+  bool portal_closed_ = false;
+  void* portal_close_watch_ = nullptr;
+  std::filesystem::path restore_token_path_;
   bool cursor_metadata_enabled_ = false;
   bool cursor_metadata_seen_ = false;
   uint32_t cursor_metadata_missing_buffers_ = 0;

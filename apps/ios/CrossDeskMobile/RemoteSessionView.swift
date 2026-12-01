@@ -1073,33 +1073,17 @@ private struct RemoteComputerKeyboardRow: View {
 private struct CrossDeskStatusOrb: View {
     let isExpanded: Bool
 
-    private static let appIcon: UIImage? = {
-        let primaryIcon = (Bundle.main.infoDictionary?["CFBundleIcons"]
-            as? [String: Any])?["CFBundlePrimaryIcon"] as? [String: Any]
-        let iconName = primaryIcon?["CFBundleIconName"] as? String
-        let iconFiles = primaryIcon?["CFBundleIconFiles"] as? [String]
-        return iconName.flatMap(UIImage.init(named:))
-            ?? iconFiles?.last.flatMap(UIImage.init(named:))
-            ?? UIImage(named: "AppIcon")
-    }()
-
     var body: some View {
         ZStack(alignment: .bottomTrailing) {
             Circle()
                 .fill(Color(.secondarySystemBackground).opacity(0.96))
 
-            if let icon = Self.appIcon {
-                Image(uiImage: icon)
-                    .resizable()
-                    .scaledToFill()
-                    .clipShape(Circle())
-                    .padding(4)
-            } else {
-                Image(systemName: "desktopcomputer")
-                    .font(.system(size: 22, weight: .semibold))
-                    .foregroundStyle(.blue)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
+            Image("MobileBrand")
+                .resizable()
+                .scaledToFill()
+                .clipShape(Circle())
+                .padding(4)
+                .accessibilityHidden(true)
         }
         .overlay {
             Circle()
@@ -1589,8 +1573,8 @@ private struct FloatingVideoSettings: View {
                         get: { session.videoSettings.selection.quality },
                         set: { session.updateVideoSettings(quality: $0) }
                        ))
-            settingRow(NSLocalizedString("画面采集帧率", comment: ""), options: ["30 fps", "60 fps"],
-                       values: [30, 60], selection: Binding(
+            settingRow(NSLocalizedString("画面采集帧率", comment: ""), options: session.videoSettings.frameRates.map { "\($0) fps" },
+                       values: session.videoSettings.frameRates, selection: Binding(
                         get: { session.videoSettings.selection.frameRate },
                         set: { session.updateVideoSettings(frameRate: $0) }
                        ))

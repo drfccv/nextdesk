@@ -65,19 +65,14 @@ or simulator check alone does not establish long-duration background behavior.
 
 ## Build
 
-Clone the repository with its submodules. Run these commands from the parent
-directory where you want to place the checkout:
+Initialize the submodules from the root of the NextDesk checkout.
 
 ```sh
-git clone --recurse-submodules https://github.com/kunkundi/crossdesk.git
-cd crossdesk
+git submodule update --init --recursive
 ```
 
-For an existing checkout, run `git submodule update --init --recursive` from
-the repository root. All remaining commands below use that root directory.
-For a released app, select the tag shown in **Settings → About and open-source
-licenses** when cloning: `git clone --branch <source-tag> --recurse-submodules
-https://github.com/kunkundi/crossdesk.git`. Combined releases share the desktop
+All remaining commands below use the repository root. For a released app, use
+the tag shown in **Settings → About and open-source licenses**. Combined releases share the desktop
 tag's numeric version. Use the source tag or commit recorded in the app to
 identify its exact source.
 
@@ -456,8 +451,9 @@ hashes and the minimum supported Xmake version after compilation. These checks d
 the license catalog. Downloaded source archives retain their SHA-256 checks
 when manually regenerating notices.
 
-The source screen links to the exact application tag/commit, MiniRTC commit,
-and custom dependency recipes/patches. `SourceMetadata.json` is generated in
+Set `NEXTDESK_SOURCE_URL` to the published NextDesk repository URL to link to
+the exact application tag or commit. The source screen records the application
+revision, MiniRTC commit, and custom dependency recipes and patches. `SourceMetadata.json` is generated in
 the app bundle, not in the checkout. Development builds with local edits are
 explicitly identified as modified. Version-tag CI builds reject an unclean
 checkout or a mismatched tag. The release archive also carries

@@ -1,0 +1,21 @@
+NextDesk 修改与许可声明 / Modification and license notice
+
+NextDesk 是 CrossDesk 的修改版。修改日期为 2026 年 12 月 1 日。
+上游项目：https://github.com/kunkundi/crossdesk
+Copyright (c) 2026 JUNKUN DI
+
+上游 CrossDesk 版权归 JUNKUN DI 及各贡献者所有。上游版权与许可声明随源码保留。
+NextDesk 按 GNU 通用公共许可证第 3 版（GPL-3.0-only）发布，在适用法律允许的范围内不提供担保。
+NextDesk 使用遵循 GNU 较宽松通用公共许可证第 3 版（LGPL-3.0-only）的 MiniRTC。
+各第三方组件适用各自的许可证。完整文本见随包许可证及「关于 NextDesk」页面。
+
+NextDesk is a modified build of CrossDesk. Modification date: 2026-12-01.
+Upstream project: https://github.com/kunkundi/crossdesk
+Copyright (c) 2026 JUNKUN DI
+
+Upstream CrossDesk copyright belongs to JUNKUN DI and the contributors.
+The source retains the upstream copyright and license notices. NextDesk is
+licensed under GNU GPL version 3 only (GPL-3.0-only), without warranty to
+the extent permitted by applicable law. NextDesk uses MiniRTC under GNU LGPL
+version 3 only (LGPL-3.0-only). Other components keep their own licenses.
+See the included license texts and About NextDesk for component notices.

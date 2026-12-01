@@ -56,6 +56,26 @@ bool IsHex(const std::string& text, size_t size) {
 }
 using private_file::Read;
 using private_file::Write;
+constexpr int kLegacyIdentityVersion = 1;
+constexpr int kPolicyIdentityVersion = 2;
+constexpr char kInboundPasswordMode[] = "inbound_password_mode";
+const char* PasswordModeName(InboundPasswordMode mode) {
+  switch (mode) {
+    case InboundPasswordMode::Temporary:
+      return "temporary";
+    case InboundPasswordMode::Security:
+      return "security";
+    case InboundPasswordMode::Either:
+      return "either";
+  }
+  throw std::runtime_error("Invalid LAN inbound password mode");
+}
+InboundPasswordMode ParsePasswordMode(const nlohmann::json& mode) {
+  if (mode == "temporary") return InboundPasswordMode::Temporary;
+  if (mode == "security") return InboundPasswordMode::Security;
+  if (mode == "either") return InboundPasswordMode::Either;
+  throw std::runtime_error("Invalid LAN inbound password mode");
+}
 std::string BioText(BIO* bio) {
   char* data = nullptr;
   long size = BIO_get_mem_data(bio, &data);
@@ -388,14 +408,33 @@ void Identity::Load() {
                 !std::filesystem::exists(certificate()),
             "Incomplete LAN identity; manual recovery required");
     CreateCertificate(private_key(), certificate());
-    state_ = {
-        {"version", 1}, {"device_id", RandomHex(16)}, {"verifier", nullptr}};
+    state_ = {{"version", kLegacyIdentityVersion},
+              {"device_id", RandomHex(16)},
+              {"verifier", nullptr}};
     Save(state_);
   } else
     state_ = nlohmann::json::parse(Read(store));
-  Require(state_.at("version") == 1 &&
+  const auto& version = state_.at("version");
+  Require(version.is_number_integer() &&
+              (version == kLegacyIdentityVersion ||
+               version == kPolicyIdentityVersion) &&
               IsHex(state_.at("device_id").get<std::string>(), 32),
           "Invalid LAN identity store");
+  if (version == kLegacyIdentityVersion) {
+    Require(!state_.contains(kInboundPasswordMode) && !has_security_password(),
+            "Unexpected LAN inbound password policy in legacy identity");
+  } else {
+    // A policy-aware store requires an explicit mode. Never fall back to the
+    // temporary password when the recorded policy is missing or malformed.
+    Require(state_.contains(kInboundPasswordMode),
+            "Invalid LAN inbound password mode");
+    const auto mode = ParsePasswordMode(state_.at(kInboundPasswordMode));
+    if (has_security_password())
+      Require(CurrentVerifier(security_verifier()),
+              "Invalid LAN security password verifier");
+    Require(mode == InboundPasswordMode::Temporary || has_security_password(),
+            "LAN security password is not ready");
+  }
   // Legacy trust records no longer affect connections. Drop them from memory
   // and from the next ordinary settings/credential save, without requiring a
   // migration write before an outgoing connection can authenticate.
@@ -454,11 +493,14 @@ void Identity::Load() {
   OPENSSL_cleanse(secret.data(), secret.size());
   if (!state_["verifier"].is_null()) {
     const auto& v = state_["verifier"];
-    if (v.at("version") == 1) {
+    Require(v.is_object() && v.contains("version") &&
+                v["version"].is_number_integer(),
+            "Invalid LAN password verifier");
+    if (v["version"] == 1) {
       Require(v.at("algorithm") == "scrypt-32768-8-1" &&
                   IsHex(v.at("salt"), 32) && IsHex(v.at("hash"), 64),
               "Invalid LAN password verifier");
-    } else if (v.at("version") == 2) {
+    } else if (v["version"] == 2) {
       // Legacy PAKE records are read only to recover the locally encrypted
       // password for migration. They are never used by the network protocol.
       Require(v.at("algorithm") == "spake2p-p256-scrypt-32768-8-1" &&
@@ -514,6 +556,32 @@ std::string Identity::ReadPassword() const {
       state_.at("password"), key.value,
       "crossdesk.lan.password.v1:" + id_ + ":" + verifier().dump());
 }
+InboundPasswordMode Identity::inbound_password_mode() const {
+  return state_.contains(kInboundPasswordMode)
+             ? ParsePasswordMode(state_.at(kInboundPasswordMode))
+             : InboundPasswordMode::Temporary;
+}
+void Identity::SaveSecurityVerifier(const nlohmann::json& verifier) {
+  Require(CurrentVerifier(verifier), "Invalid LAN security password verifier");
+  auto next = state_;
+  // Upgrading the envelope makes older builds reject it rather than quietly
+  // reopening inbound access with the temporary verifier alone.
+  next["version"] = kPolicyIdentityVersion;
+  next[kInboundPasswordMode] = PasswordModeName(inbound_password_mode());
+  next["security_verifier"] = verifier;
+  Save(next);
+  state_ = std::move(next);
+}
+void Identity::SaveInboundPasswordMode(InboundPasswordMode mode) {
+  const auto* name = PasswordModeName(mode);
+  Require(mode == InboundPasswordMode::Temporary || has_security_password(),
+          "LAN security password is not ready");
+  auto next = state_;
+  next["version"] = kPolicyIdentityVersion;
+  next[kInboundPasswordMode] = name;
+  Save(next);
+  state_ = std::move(next);
+}
 nlohmann::json Identity::RegisterPassword(const std::string& password) {
   Require(ValidPassword(password),
           "LAN password must contain exactly 6 ASCII letters or digits");
@@ -522,7 +590,8 @@ nlohmann::json Identity::RegisterPassword(const std::string& password) {
   return {{"version", 3}, {"salt", record->salt}, {"hash", record->hash}};
 }
 bool Identity::CurrentVerifier(const nlohmann::json& verifier) {
-  return verifier.is_object() && verifier.value("version", 0) == 3 &&
+  return verifier.is_object() && verifier.contains("version") &&
+         verifier["version"].is_number_integer() && verifier["version"] == 3 &&
          verifier.contains("salt") && verifier["salt"].is_string() &&
          verifier.contains("hash") && verifier["hash"].is_string() &&
          DevicePassword::IsCurrent({verifier["salt"], verifier["hash"]});

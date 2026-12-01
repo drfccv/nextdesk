@@ -6,7 +6,7 @@
 
 ## 安装与连接
 
-从 [官网](https://www.crossdesk.cn/) 或 [GitHub Releases](https://github.com/kunkundi/crossdesk/releases) 下载已签名 APK。打开应用并完成联网授权后，输入电脑端的 9 位 ID 和密码。构建自己的安装包时，按下方的工具链、构建和签名步骤操作。
+从 [官网](https://www.crossdesk.cn/) 或 本项目发布渠道 下载已签名 APK。打开应用并完成联网授权后，输入电脑端的 9 位 ID 和密码。构建自己的安装包时，按下方的工具链、构建和签名步骤操作。
 
 ## 可信设备鉴权
 
@@ -149,10 +149,11 @@ keytool -genkeypair -storetype PKCS12 -keystore /path/outside/repo/crossdesk-rel
 PKCS12 使用同一个密钥库和私钥密码，将它配置到两个密码 Secrets。可用 `gh secret set` 从标准输入写入 Secrets，避免把密码放进命令行参数。macOS 上传密钥库示例：
 
 ```sh
-base64 -i /path/outside/repo/crossdesk-release.p12 | gh secret set ANDROID_KEYSTORE_BASE64 --repo kunkundi/crossdesk
-gh secret set ANDROID_KEYSTORE_PASSWORD --repo kunkundi/crossdesk
-gh secret set ANDROID_KEY_ALIAS --repo kunkundi/crossdesk
-gh secret set ANDROID_KEY_PASSWORD --repo kunkundi/crossdesk
+NEXTDESK_REPOSITORY=OWNER/REPO
+base64 -i /path/outside/repo/crossdesk-release.p12 | gh secret set ANDROID_KEYSTORE_BASE64 --repo "$NEXTDESK_REPOSITORY"
+gh secret set ANDROID_KEYSTORE_PASSWORD --repo "$NEXTDESK_REPOSITORY"
+gh secret set ANDROID_KEY_ALIAS --repo "$NEXTDESK_REPOSITORY"
+gh secret set ANDROID_KEY_PASSWORD --repo "$NEXTDESK_REPOSITORY"
 ```
 
 后续版本沿用这些 Secrets，不能在每次构建时生成新密钥，也不能将密钥或密码提交到 Git。已有未签名安卓 Release 可单独运行 `Sign Android Release` 并填写其 `source_tag`，无需重新构建；该手动任务只上传已签名 Actions 产物，不修改已发布 Release。普通发布流程会自动签名、上传下载服务器，并将 `downloads.android-arm64` 指向已签名 APK。旧 Release 同时保留已签名和未签名 APK 时，版本文件优先选择相同版本的已签名文件。
@@ -197,13 +198,15 @@ Android 版本满足要求不代表固件提供画中画，部分低内存模式
 
 未完成隐私授权时，首次打开或从后台返回应用会自动显示离线隐私政策；需要主动勾选阅读并同意后才能联网，与 iOS 一致。暂不同意后，本次停留不会反复弹窗，仍可浏览设置和本地连接记录。设置 → 隐私 → 隐私与授权可离线查看政策或撤回授权；撤回后下次进入应用会再次提示。
 
-## 远程画面预览
+## 设备壁纸与远程画面预览
+
+“显示设备壁纸”在完成联网授权后默认开启。与支持壁纸的电脑建立远程会话后，卡片会优先显示收到的系统壁纸。图片仅保存在手机本机，离线时也能显示，关闭此选项会清除壁纸。
 
 设置 → 隐私中的“保存远程画面预览”默认关闭，完成联网授权后可开启。与 iOS 一致，开启前说明预览可能包含个人或工作信息；每次连接只在实际显示画面后保存一张预览，居中裁剪为 640×360、JPEG 质量 78。截图来自远程视频的 Surface，不包含悬浮菜单、键盘、本地光标或画面外的黑边；压缩、读写和解码在串行后台线程执行，不复制完整 4K 位图，也不连续截图。
 
 图片保存在应用私有、不参与备份的 `RecentConnectionThumbnails` 目录，不上传、不写入系统相册。文件按服务器与远端 ID 隔离，最近连接卡片异步加载；未开启、没有预览或图片损坏时继续显示平台封面。删除或淘汰连接记录会删除对应预览。
 
-“清除预览图”保留连接记录、密码和开关状态，下一次连接仍可保存新的预览。关闭保存选项或撤回联网授权会关闭保存并清除全部预览。清除时立即使未完成的截图和读取请求失效，删除与保存共用串行队列，防止已清除的图片被旧截图重新写回；清除失败会显示提示，可再次重试。
+“清除预览图”保留连接记录、密码和开关状态，下一次连接仍可保存新的预览。关闭任一选项只清除对应图片，撤回联网授权会清除两类图片。清除时立即使未完成的截图和读取请求失效，删除与保存共用串行队列，防止已清除的图片被旧截图重新写回；清除失败会显示提示，可再次重试。
 
 ## 通知公告
 

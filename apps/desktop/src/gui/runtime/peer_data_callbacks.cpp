@@ -6,6 +6,7 @@
 #include <remote_action.h>
 #include <stream_names.h>
 #include <nlohmann/json.hpp>
+#include <openssl/evp.h>
 
 #include <algorithm>
 #include <chrono>
@@ -200,6 +201,79 @@ void PeerEventHandler::OnReceiveDataBuffer(
       return;
     }
   }
+  if (source_id == runtime->control_data_label_ && size <= 1024 &&
+      json_str.find("\"video_bitrate") != std::string::npos) {
+    const auto request = nlohmann::json::parse(json_str, nullptr, false);
+    if (request.is_object() &&
+        request.value("type", nlohmann::json{}) == "video_bitrate_request") {
+      LOG_INFO("Video bitrate request: kbps={} viewer={} unattended={} authorized={}",
+               request.value("kbps", 0), viewer != nullptr, runtime->unattended_host_,
+               runtime->IsAuthorizedController(remote_id));
+      if (viewer || runtime->unattended_host_ ||
+          !runtime->IsAuthorizedController(remote_id)) return;
+      const auto requested = request.value("kbps", 0);
+      const int bitrate_kbps = requested <= 0 ? 0 : std::clamp(requested, 1000, 500000);
+      const bool applied =
+          MiniRtcUpdateVideoBitrateLimit(bound_peer, wire_id.data(), wire_id.size(),
+                                         bitrate_kbps * 1000) == 0;
+      const auto reply = nlohmann::json{{"type", "video_bitrate"},
+                                        {"kbps", bitrate_kbps},
+                                        {"accepted", applied}}
+                             .dump();
+      runtime->SendControllerData(remote_id, reply.data(), reply.size(),
+                                  source_id.c_str());
+      LOG_INFO("Video bitrate: requested={} kbps applied={} accepted={}",
+               requested, bitrate_kbps, applied);
+      return;
+    }
+  }
+  if (source_id == runtime->control_data_label_ && size <= 48 * 1024 &&
+      json_str.find("\"device_wallpaper") != std::string::npos) {
+    const auto wallpaper_message = nlohmann::json::parse(json_str, nullptr, false);
+    const auto type = wallpaper_message.is_object()
+        ? wallpaper_message.value("type", nlohmann::json{}) : nlohmann::json{};
+    if (type == "device_wallpaper_request") {
+      if (viewer || runtime->unattended_host_ || !runtime->IsAuthorizedController(remote_id))
+        return;
+      const auto jpeg = Thumbnail::LocalWallpaperPreview();
+      if (jpeg.empty()) return;
+      std::string encoded(4 * ((jpeg.size() + 2) / 3) + 1, '\0');
+      const int count = EVP_EncodeBlock(reinterpret_cast<unsigned char*>(encoded.data()),
+                                       reinterpret_cast<const unsigned char*>(jpeg.data()),
+                                       static_cast<int>(jpeg.size()));
+      encoded.resize(count);
+      const auto reply = nlohmann::json{{"type", "device_wallpaper"}, {"jpeg", encoded}}.dump();
+      runtime->SendControllerData(remote_id, reply.data(), reply.size(), source_id.c_str());
+      return;
+    }
+    if (type == "device_wallpaper") {
+      using WallpaperState = GuiRuntime::RemoteSession::WallpaperState;
+      if (!viewer || viewer->closing_ || viewer->wallpaper_state_ != WallpaperState::waiting ||
+          viewer->connection_status_ != MiniRtcConnectionStatus::MiniRtcConnectionConnected)
+        return;
+      const auto image = wallpaper_message.find("jpeg");
+      if (image == wallpaper_message.end() || !image->is_string()) return;
+      const auto& encoded = image->get_ref<const std::string&>();
+      if (encoded.empty() || encoded.size() % 4 != 0 ||
+          encoded.size() > 4 * ((Thumbnail::kMaxWallpaperBytes + 2) / 3)) return;
+      std::string jpeg(encoded.size() / 4 * 3, '\0');
+      const int count = EVP_DecodeBlock(reinterpret_cast<unsigned char*>(jpeg.data()),
+                                        reinterpret_cast<const unsigned char*>(encoded.data()),
+                                        static_cast<int>(encoded.size()));
+      if (count <= 0) return;
+      int padding = 0;
+      if (encoded.back() == '=') padding = encoded[encoded.size() - 2] == '=' ? 2 : 1;
+      jpeg.resize(count - padding);
+      auto waiting = WallpaperState::waiting;
+      if (!viewer->wallpaper_state_.compare_exchange_strong(waiting, WallpaperState::received)) return;
+      {
+        std::lock_guard lock(viewer->remote_version_mutex_);
+        viewer->pending_wallpaper_ = std::move(jpeg);
+      }
+      viewer->recent_connection_dirty_ = true;
+      return;
+    }
+  }
   const auto preview_json =
       json_str.find("\"deskhub_preview") != std::string::npos
           ? nlohmann::json::parse(json_str, nullptr, false)
@@ -210,7 +284,7 @@ void PeerEventHandler::OnReceiveDataBuffer(
         !runtime->IsAuthorizedController(remote_id))
       return;
     const auto subscription = PreviewSubscription::Parse(preview_json);
-    if (!subscription) return;
+    if (!subscription || subscription->frame_rate > SessionDeviceManager::MaxCaptureFrameRate()) return;
     if (runtime->managed_host_frontend_ && !handler->IsDirect()) {
       runtime->preview_subscriptions_.Set(remote_id, *subscription);
       if (subscription->audio) runtime->devices_.StartSpeakerCapturer();
@@ -322,13 +396,27 @@ void PeerEventHandler::OnReceiveDataBuffer(
     if (auto props = runtime->FindRemoteSession(remote_id)) {
       if (source_id != props->control_data_label_) return;
       std::lock_guard lock(props->video_settings_mutex_);
-      if (!props->video_settings_supported_) return;
+      if (!props->video_settings_supported_ ||
+          static_cast<int32_t>(props->video_settings_.request_id - remote_action.vs.request_id) < 0)
+        return;
       if (remote_action.vs.accepted &&
           static_cast<int32_t>(remote_action.vs.request_id -
                                props->applied_video_settings_.request_id) >= 0) {
         props->applied_video_settings_ = remote_action.vs;
       }
       if (remote_action.vs.request_id != props->video_settings_.request_id) return;
+      if (remote_action.vs.accepted && props->video_settings_pending_ &&
+          props->video_settings_changed_fields_ != 0) {
+        const auto changed = props->video_settings_changed_fields_;
+        auto &saved = props->saved_video_settings_;
+        if (changed & kVideoQualityChanged) saved.quality = remote_action.vs.quality;
+        if (changed & kVideoFrameRateChanged) saved.frame_rate = remote_action.vs.frame_rate;
+        if (changed & kVideoBitrateChanged) saved.bitrate_mbps = remote_action.vs.bitrate_mbps;
+        if (changed & kVideoPreferenceChanged) saved.preference = remote_action.vs.preference;
+        if (!runtime->remote_resolutions_.RememberVideoSettings(props->device_preference_key_, saved))
+          LOG_WARN("Could not save video settings for [{}]", remote_id);
+      }
+      props->video_settings_changed_fields_ = 0;
       props->video_settings_pending_ = false;
       props->video_settings_failed_ = !remote_action.vs.accepted;
       if (remote_action.vs.accepted) {
@@ -351,6 +439,7 @@ void PeerEventHandler::OnReceiveDataBuffer(
       return;
     const auto& settings = remote_action.vs;
     remote_action.vs.accepted =
+        settings.frame_rate <= SessionDeviceManager::MaxCaptureFrameRate() &&
         MiniRtcUpdateVideoSettings(
             bound_peer, wire_id.data(), wire_id.size(),
             static_cast<MiniRtcVideoQuality>(settings.quality), settings.frame_rate,
@@ -360,6 +449,16 @@ void PeerEventHandler::OnReceiveDataBuffer(
         "accepted={}",
         source_id, settings.request_id, settings.quality, settings.frame_rate,
         settings.preference, remote_action.vs.accepted);
+    if (remote_action.vs.accepted) {
+      // A virtual output can only deliver 120 fps if it is timed at 120 Hz.
+      runtime->devices_.SetCaptureDisplayRefreshRate(settings.frame_rate);
+      // 0 keeps the automatic estimate; a pinned ceiling is what fixes smearing
+      // in dynamic scenes.
+      MiniRtcUpdateVideoBitrateLimit(bound_peer, wire_id.data(), wire_id.size(),
+                                     settings.bitrate_mbps > 0
+                                         ? settings.bitrate_mbps * 1000 * 1000
+                                         : 0);
+    }
     remote_action.type = ControlType::video_settings_status;
     const auto message = remote_action.to_json();
     PeerSendReliableDataFrameToPeer(bound_peer, message.data(), message.size(),
@@ -497,6 +596,20 @@ void PeerEventHandler::OnReceiveDataBuffer(
       if (props && source_id == props->control_data_label_) {
         std::lock_guard lock(props->remote_version_mutex_);
         props->remote_host_info_received_ = true;
+        const auto host_message = nlohmann::json::parse(json_str, nullptr, false);
+        if (host_message.is_object()) {
+          const auto info = host_message.find("host_info");
+          if (info != host_message.end() && info->is_object()) {
+            props->wallpaper_supported_ =
+                info->value("supports_device_wallpaper", nlohmann::json{}) == true;
+            const auto sharing = info->find("wayland_sharing");
+            props->remote_wayland_sharing_ = sharing != info->end() && sharing->is_string()
+                ? ParseWaylandSharingState(sharing->get_ref<const std::string&>())
+                : WaylandSharingState::kUnknown;
+          }
+        }
+        if (props->recent_platform_ != remote_action.i.platform)
+          props->recent_connection_dirty_ = true;
         props->remote_platform_ = remote_action.i.platform;
         props->recent_platform_ = remote_action.i.platform;
         props->remote_app_version_ = IsValidAppVersion(remote_action.i.app_version)
@@ -515,7 +628,18 @@ void PeerEventHandler::OnReceiveDataBuffer(
         props->preview_bandwidth_supported_ = remote_action.i.supports_deskhub_bandwidth;
         props->video_settings_supported_ =
             remote_action.i.supports_video_settings;
+        if (props->video_settings_supported_)
+          props->video_frame_rates_ = remote_action.video_frame_rates;
         if (first_advertisement && props->video_settings_supported_) {
+          props->saved_video_settings_ = runtime->remote_resolutions_.GetVideoSettings(
+              props->device_preference_key_).value_or(props->video_settings_);
+          const uint32_t previous_id = props->video_settings_.request_id;
+          props->video_settings_ = props->saved_video_settings_;
+          props->video_settings_.request_id = previous_id;
+          const auto &rates = props->video_frame_rates_;
+          const auto limit = std::upper_bound(rates.begin(), rates.end(),
+                                             props->video_settings_.frame_rate);
+          props->video_settings_.frame_rate = limit == rates.begin() ? rates.front() : *std::prev(limit);
           RemoteAction settings{};
           settings.type = ControlType::video_settings;
           ++props->video_settings_.request_id;
@@ -532,9 +656,11 @@ void PeerEventHandler::OnReceiveDataBuffer(
       // client mode
       if (props) {
         std::lock_guard lock(props->remote_version_mutex_);
-        if (props->remote_host_name_.empty()) {
-          props->remote_host_name_ = std::string(remote_action.i.host_name,
-                                                 remote_action.i.host_name_size);
+        const std::string host_name(remote_action.i.host_name, remote_action.i.host_name_size);
+        if (!host_name.empty() && host_name != props->remote_host_name_ &&
+            (source_id == props->control_data_label_ || props->remote_host_name_.empty())) {
+          props->remote_host_name_ = host_name;
+          props->recent_connection_dirty_ = true;
           LOG_DEBUG("Remote hostname: [{}]", props->remote_host_name_);
         }
         // Preserve legacy hosts' initial display list on their original data
@@ -639,7 +765,8 @@ InputOutcome GuiRuntime::ApplyRemoteInput(const std::string& remote_id,
   }
 
   const int display = selected_display_.load();
-  if (is_server_mode_ && remote_action.type == ControlType::mouse) {
+  if (is_server_mode_ && (remote_action.type == ControlType::mouse ||
+                          remote_action.type == ControlType::touch)) {
     std::lock_guard lock(remote_pointer_input_mutex_);
     const auto now = std::chrono::steady_clock::now();
     auto [position, first] = last_remote_pointer_input_time_.try_emplace(remote_id, now);
@@ -652,6 +779,16 @@ InputOutcome GuiRuntime::ApplyRemoteInput(const std::string& remote_id,
         [this, &remote_action, display] {
           return InjectRemoteMouse(remote_action, display);
         });
+  } else if (remote_action.type == ControlType::touch) {
+    if (devices_.SendTouchCommand(remote_action, display)) {
+      return InputOutcome::applied;
+    }
+    // Losing one frame leaves the host holding or missing a contact, so this
+    // is a real failure rather than an ignored message.
+    LOG_WARN("Remote touch frame dropped, display={}, phase={}, contacts={}",
+             display, static_cast<int>(remote_action.t.phase),
+             remote_action.t.point_count);
+    return InputOutcome::failed;
   } else if (remote_action.type == ControlType::keyboard) {
     return keyboard_.ApplyRemoteEvent(remote_id, remote_action);
   } else if (remote_action.type == ControlType::keyboard_state) {

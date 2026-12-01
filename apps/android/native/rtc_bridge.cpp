@@ -1,8 +1,10 @@
 #include <jni.h>
+#include <android/log.h>
 #include <android/native_window_jni.h>
 #include <libyuv.h>
 #include <minirtc.h>
 #include <remote_action.h>
+#include <device_wallpaper.h>
 #include <app_version.h>
 #include <stream_names.h>
 #include <display_stream_id.h>
@@ -14,6 +16,7 @@
 #include <mutex>
 #include <set>
 #include <string>
+#include <string_view>
 #include <stdexcept>
 #include <vector>
 #include "controller_protocol.h"
@@ -28,6 +31,19 @@ namespace {
 using namespace crossdesk;
 using nlohmann::json;
 JavaVM* vm = nullptr;
+
+void LogIceDiagnostics(const MiniRtcLogRecord* record, void*) {
+  const std::string_view message(record->message, record->message_size);
+  if (message.rfind("UDP punch ", 0) == 0 ||
+      message.rfind("Selected ICE path: ", 0) == 0 ||
+      message.rfind("ICE state change: ", 0) == 0 ||
+      message.rfind("ICE relay reprobe ", 0) == 0 ||
+      message == "DTLS handshake done" || message == "Ice ready") {
+    __android_log_write(ANDROID_LOG_INFO, "CrossDeskIce",
+                        std::string(message).c_str());
+  }
+}
+
 struct Environment {
   JNIEnv* env = nullptr;
   bool attached = false;
@@ -59,7 +75,9 @@ struct Session {
   std::string host, log_path, identity_login, controller_login, remote;
   std::unique_ptr<mobile_controller::DeviceTrustIdentity> trust;
   int port;
+  bool debug = false;
   std::atomic<bool> stopping{false};
+  std::atomic<uint64_t> last_logged_decode{~uint64_t{0}};
   std::atomic<uint64_t> signal_generation{0};
   std::atomic<int> signal_status{-1};
   std::atomic<int> display{0};
@@ -69,6 +87,7 @@ struct Session {
   ANativeWindow* window = nullptr;
   uint32_t width = 0, height = 0;
   uint64_t frame_id = 0;
+  bool logged_render_failure = false;
   std::optional<VideoPicture> surface_picture;
   void DetachDecoderSurface() {
     if (surface_picture) surface_picture->RenderSurface(nullptr);
@@ -115,6 +134,9 @@ struct Session {
     window = surface ? ANativeWindow_fromSurface(env, surface) : nullptr;
     surface_ready = window != nullptr;
     width = height = 0;
+    logged_render_failure = false;
+    if (debug) __android_log_print(ANDROID_LOG_INFO, "CrossDeskVideo",
+                                  "Surface attached=%d", window != nullptr);
   }
   ~Session() {
     // API calls and destruction share the Java RTC executor. Release any
@@ -200,6 +222,10 @@ void Data(const char* data, size_t size, const char*, size_t,
       ctx->owner->Send(kControlStream, *proof);
       return;
     }
+    if (const auto wallpaper = DeviceWallpaperBase64(std::string_view(data, size)); !wallpaper.empty()) {
+      ctx->owner->Event(13, wallpaper.data(), wallpaper.size());
+      return;
+    }
     RemoteAction action{};
     if (action.from_json(std::string(data, size))) {
       const auto message = action.to_json();
@@ -228,8 +254,13 @@ void Video(const MiniRtcVideoFrame* frame, const char*, size_t,
   auto* ctx = static_cast<CallbackContext*>(user);
   auto* s = ctx->owner;
   const auto generation = s->video_generation.load();
-  if (!ctx->controller || s->stopping || !s->surface_ready || !frame || !stream ||
-      std::string(stream, stream_size) != MakeDisplayStreamId(s->display.load())) return;
+  if (!ctx->controller || s->stopping || !frame || !stream ||
+      std::string_view(stream, stream_size) != MakeDisplayStreamId(s->display.load())) return;
+  if (s->debug && s->last_logged_decode.exchange(generation) != generation)
+    __android_log_print(ANDROID_LOG_INFO, "CrossDeskVideo",
+                        "First decoded frame %ux%u, surface=%d", frame->width,
+                        frame->height, s->surface_ready.load());
+  if (!s->surface_ready) return;
   auto picture = VideoPicture::RetainOrCopy(*frame, generation);
   if (picture) s->renderer.Submit(std::move(*picture));
 }
@@ -239,7 +270,15 @@ void RenderVideo(Session* s, VideoPicture picture) {
   if (s->stopping || !s->window || picture.generation != s->video_generation) return;
   const bool size_changed = s->width != w || s->height != h;
   if (picture.IsSurface()) {
-    if (picture.RenderSurface(s->window) != 0) return;
+    const int result = picture.RenderSurface(s->window);
+    if (result != 0) {
+      if (s->debug && !s->logged_render_failure) {
+        s->logged_render_failure = true;
+        __android_log_print(ANDROID_LOG_WARN, "CrossDeskVideo",
+                            "Decoder Surface submission failed: %d", result);
+      }
+      return;
+    }
     // Keep a consumed token to detach the codec before Surface destruction,
     // monitor switching, or CPU rendering after a software fallback.
     s->surface_picture = picture;
@@ -257,6 +296,8 @@ void RenderVideo(Session* s, VideoPicture picture) {
   }
   if (size_changed) {
     s->width = w; s->height = h;
+    if (s->debug) __android_log_print(ANDROID_LOG_INFO, "CrossDeskVideo",
+                                    "Submitted frame %ux%u", w, h);
     s->Event(5, {{"width", w}, {"height", h}});
   }
   // Measure through display submission, using MiniRTC's calibrated capture clock.
@@ -351,7 +392,8 @@ extern "C" JNIEXPORT jstring JNICALL JNI_METHOD(nCheckMobileUpdate)(
 }
 extern "C" JNIEXPORT jlong JNICALL JNI_METHOD(nCreate)(
     JNIEnv* env, jclass, jobject owner, jstring host, jint port, jstring identity,
-    jstring log_path, jstring certificates, jstring trust_key, jboolean controller_only) {
+    jstring log_path, jstring certificates, jstring trust_key,
+    jboolean controller_only, jboolean debug_build) {
   try {
     auto s = std::make_unique<Session>();
     s->owner = env->NewGlobalRef(owner);
@@ -373,9 +415,11 @@ extern "C" JNIEXPORT jlong JNICALL JNI_METHOD(nCreate)(
     // An ID-based controller starts after the identity peer has configured TLS.
     if (!controller_only && (bundle.empty() || setenv("SSL_CERT_FILE", bundle.c_str(), 1) != 0))
       throw std::runtime_error("Unable to configure Android trust bundle");
-    // MiniRTC's diagnostic log includes login identities. Keep credentials
-    // solely in Keystore-backed storage; do not persist its session logging.
-    if (MiniRtcConfigureLogging(MiniRtcLogOff, nullptr, nullptr) != 0)
+    // The callback suppresses MiniRTC's normal file/console sinks.
+    s->debug = debug_build;
+    if (MiniRtcConfigureLogging(debug_build ? MiniRtcLogInfo : MiniRtcLogOff,
+                                debug_build ? LogIceDiagnostics : nullptr,
+                                nullptr) != 0)
       throw std::runtime_error("Unable to configure MiniRTC logging");
     if (controller_only) return reinterpret_cast<jlong>(s.release());
     auto params = Parameters(s.get(), false);
@@ -399,7 +443,7 @@ extern "C" JNIEXPORT jboolean JNICALL JNI_METHOD(nConnect)(
   if (!s->controller) return false;
   MiniRtcAddAudioStream(s->controller, kAudioStream);
   MiniRtcAddDataStream(s->controller, kDataStream, false);
-  for (const char* name : {kMouseStream, kKeyboardStream, kControlStream,
+  for (const char* name : {kMouseStream, kTouchStream, kKeyboardStream, kControlStream,
                           kClipboardStream, kFileStream, kFileFeedbackStream}) MiniRtcAddDataStream(s->controller, name, true);
   if (s->remote.find(':') != std::string::npos) {
     return s->direct.Start(s->controller, s->remote, String(env, password),
@@ -434,6 +478,40 @@ extern "C" JNIEXPORT void JNICALL JNI_METHOD(nPointer)(
   }
   s->Send(kMouseStream, action.to_json());
 }
+extern "C" JNIEXPORT void JNICALL JNI_METHOD(nTouch)(
+    JNIEnv* env, jclass, jlong handle, jint seq, jint phase, jint count,
+    jintArray ids, jfloatArray xs, jfloatArray ys, jfloatArray pressures) {
+  auto* s = From(handle);
+  if (!s || !ids || !xs || !ys || !pressures) return;
+  if (phase < static_cast<jint>(TouchPhase::undefined) ||
+      phase > static_cast<jint>(TouchPhase::cancel)) return;
+  const jsize capacity = env->GetArrayLength(ids);
+  if (count < 0 || env->GetArrayLength(xs) < count ||
+      env->GetArrayLength(ys) < count || env->GetArrayLength(pressures) < count)
+    return;
+  const std::size_t points = std::min<std::size_t>(
+      static_cast<std::size_t>(std::min(count, capacity)), kMaxTouchPoints);
+  RemoteAction action{};
+  action.type = touch;
+  action.t.seq = static_cast<uint32_t>(seq);
+  action.t.phase = static_cast<TouchPhase>(phase);
+  action.t.point_count = points;
+  for (std::size_t index = 0; index < points; ++index) {
+    jint id = 0;
+    jfloat point_x = 0, point_y = 0, pressure = 0;
+    env->GetIntArrayRegion(ids, static_cast<jsize>(index), 1, &id);
+    env->GetFloatArrayRegion(xs, static_cast<jsize>(index), 1, &point_x);
+    env->GetFloatArrayRegion(ys, static_cast<jsize>(index), 1, &point_y);
+    env->GetFloatArrayRegion(pressures, static_cast<jsize>(index), 1, &pressure);
+    if (env->ExceptionCheck()) return;
+    action.t.points[index] = {static_cast<uint32_t>(id > 0 ? id : 0),
+                              std::clamp(point_x, 0.f, 1.f),
+                              std::clamp(point_y, 0.f, 1.f),
+                              0.01f, 0.01f, 0.f,
+                              std::clamp(pressure, 0.f, 1.f)};
+  }
+  s->Send(kTouchStream, action.to_json());
+}
 extern "C" JNIEXPORT void JNICALL JNI_METHOD(nKey)(JNIEnv*, jclass, jlong handle, jint key, jboolean down) {
   auto* s = From(handle); if (!s) return;
   RemoteAction action{}; action.type = keyboard;
@@ -463,6 +541,11 @@ extern "C" JNIEXPORT void JNICALL JNI_METHOD(nControl)(
     action.type = audio_capture; action.a = value != 0;
   } else return;
   s->Send(kControlStream, action.to_json());
+}
+extern "C" JNIEXPORT jboolean JNICALL JNI_METHOD(nRequestWallpaper)(JNIEnv*, jclass, jlong handle) {
+  auto* s = From(handle);
+  return s && s->controller && !s->stopping && MiniRtcSendReliableDataFrame(
+      s->controller, kDeviceWallpaperRequest.data(), kDeviceWallpaperRequest.size(), kControlStream) == 0;
 }
 extern "C" JNIEXPORT jboolean JNICALL JNI_METHOD(nVideoSettings)(
     JNIEnv*, jclass, jlong handle, jint quality, jint rate, jint preference, jlong request_id) {
@@ -559,10 +642,22 @@ extern "C" JNIEXPORT jboolean JNICALL JNI_METHOD(nClipboard)(
       s->controller, bytes.data(), bytes.size(), kClipboardStream, id.data(), id.size()) == 0;
 }
 extern "C" JNIEXPORT void JNICALL JNI_METHOD(nSurface)(JNIEnv* env, jclass, jlong handle, jobject surface) {
-  if (auto* s = From(handle)) {
-    s->Surface(env, surface);
-    if (surface && s->controller && !s->stopping)
-      MiniRtcRequestVideoKeyFrame(s->controller, MakeDisplayStreamId(s->display.load()).c_str());
+  if (auto* s = From(handle)) s->Surface(env, surface);
+}
+extern "C" JNIEXPORT jboolean JNICALL JNI_METHOD(nRecoverFirstFrame)(
+    JNIEnv*, jclass, jlong handle, jboolean request) {
+  auto* s = From(handle);
+  if (!s || !s->controller || s->stopping) return false;
+  {
+    std::lock_guard<std::mutex> lock(s->render_mutex);
+    if (!s->window || s->width != 0) return false;
   }
+  if (request) {
+    const auto stream = MakeDisplayStreamId(s->display.load());
+    const int result = MiniRtcRequestRemoteVideoKeyFrame(s->controller, stream.c_str());
+    if (s->debug) __android_log_print(ANDROID_LOG_INFO, "CrossDeskVideo",
+                                    "Requested remote key frame, result=%d", result);
+  }
+  return true;
 }
 extern "C" JNIEXPORT void JNICALL JNI_METHOD(nDestroy)(JNIEnv*, jclass, jlong handle) { delete From(handle); }

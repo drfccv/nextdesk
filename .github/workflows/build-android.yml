@@ -52,6 +52,7 @@ jobs:
     env:
       # Exercise the minimum supported version; local builds may use newer Xmake.
       XMAKE_MIN_VERSION: "3.1.1"
+      NEXTDESK_SOURCE_URL: ${{ github.server_url }}/${{ github.repository }}
       CROSSDESK_SOURCE_TAG: ${{ inputs.source_tag || '' }}
       CROSSDESK_RELEASE_BUILD: ${{ inputs.source_tag && 'YES' || 'NO' }}
     steps:

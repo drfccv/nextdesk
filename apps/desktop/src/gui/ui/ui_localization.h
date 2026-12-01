@@ -86,6 +86,15 @@ inline int ApplyMainWindowStrings(
   feedback.set_attachment_hint(Text(localization::Literal("请在 GitHub Issue 中附上导出的 ZIP 日志包，便于排查问题。", language)));
   feedback.set_close(Text(localization::message_close[language]));
   auto& strings = window->global<ui::UiStrings>();
+  strings.set_allow_incoming(Text(localization::Literal("允许控制本设备", language)));
+  strings.set_device_code(Text(localization::Literal("设备代码", language)));
+  strings.set_password_mode(Text(localization::Literal("连接模式", language)));
+  strings.set_password_temporary(Text(localization::Literal("使用临时密码", language)));
+  strings.set_password_security(Text(localization::Literal("使用安全密码", language)));
+  strings.set_password_either(Text(localization::Literal("都可以", language)));
+  strings.set_set_security_password(Text(localization::Literal("设置安全密码", language)));
+  strings.set_password_mode_lan_only(Text(localization::Literal("密码模式仅适用于 IP 直连", language)));
+  strings.set_password_mode_unavailable(Text(localization::Literal("密码模式尚未更改，请检查安全密码是否已保存", language)));
   strings.set_system_permissions(Text(localization::system_permissions[language]));
   strings.set_permission_migration_running(Text(localization::permission_migration_running[language]));
   strings.set_permission_migration_failed(Text(localization::permission_migration_failed[language]));
@@ -128,6 +137,10 @@ inline int ApplyMainWindowStrings(
   strings.set_connect(Text(localization::connect[language]));
   strings.set_settings(Text(localization::settings[language]));
   strings.set_about(Text(localization::about[language]));
+  auto& about = window->global<ui::AboutStrings>();
+  about.set_title(Text(localization::Literal("关于 CrossDesk", language)));
+  about.set_fork_summary(Text(localization::Literal("NextDesk 基于 CrossDesk 二次开发，遵循 GPL-3.0-only，在适用法律允许的范围内不提供担保。", language)));
+  about.set_local_build(Text(localization::Literal("本地构建包含未发布的修改，所列提交仅为基础版本。", language)));
   strings.set_sponsorship_title(Text(localization::sponsorship_title[language]));
   strings.set_sponsor_via_afdian(Text(localization::sponsor_via_afdian[language]));
   strings.set_ok(Text(localization::ok[language]));
@@ -244,6 +257,9 @@ inline int ApplyMainWindowStrings(
       Text(localization::self_hosted_server_settings[language]));
   strings.set_access_website(Text(localization::access_website[language]));
   strings.set_release_date_label(Text(localization::release_date[language]));
+  strings.set_my_devices(Text(localization::Literal("我的设备", language)));
+  strings.set_quick_start(Text(localization::Literal("快速启动", language)));
+  strings.set_no_devices(Text(localization::Literal("暂无设备", language)));
   strings.set_later(Text(localization::cancel[language]));
   return language;
 }
@@ -279,6 +295,7 @@ inline int ApplyStreamWindowStrings(
   strings.set_video_quality(Text(localization::video_quality[language]));
   strings.set_frame_rate(Text(localization::video_frame_rate[language]));
   strings.set_remote_resolution(Text(localization::resolution[language]));
+  strings.set_bitrate(Text(localization::video_bitrate[language]));
   strings.set_adaptation_policy(
       Text(localization::video_adaptation_policy[language]));
   strings.set_quality_low(Text(localization::video_quality_low[language]));

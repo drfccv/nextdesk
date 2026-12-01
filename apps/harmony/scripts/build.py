@@ -57,9 +57,10 @@ def bootstrap(env):
     # The SDK, installed packages and build products remain platform-specific.
 
 
-def mobile_project():
+def mobile_project(abi='arm64-v8a'):
+    abis = ('arm64-v8a', 'x86_64') if abi == 'all' else (abi,)
     """Stage only the mobile source tree; never carry stale PC files forward."""
-    project = CACHE / 'mobile-project'
+    project = CACHE / ('mobile-project-x86_64' if abi == 'x86_64' else 'mobile-project')
     project.mkdir(exist_ok=True)
     for name in ['entry/src', 'entry/libs']:
         shutil.rmtree(project / name, ignore_errors=True)
@@ -72,12 +73,16 @@ def mobile_project():
     pages = project / 'entry/src/main/ets/pages'
     pages.mkdir(parents=True)
     shutil.copy2(APP / 'entry/src/main/ets/pages/Mobile.ets', pages / 'Mobile.ets')
-    shutil.copytree(CACHE / 'mobile-libs', project / 'entry/libs')
+    for architecture in abis:
+        shutil.copytree(CACHE / 'mobile-libs' / architecture, project / 'entry/libs' / architecture)
     (project / 'native').mkdir(exist_ok=True)
     (project / 'native/session.h').unlink(missing_ok=True)
     shutil.copy2(APP / 'native/mobile_session.h', project / 'native/mobile_session.h')
     for name in ['hvigorfile.ts', 'oh-package.json5', 'entry/hvigorfile.ts', 'entry/build-profile.json5', 'entry/oh-package.json5']:
         shutil.copy2(APP / name, project / name)
+    entry_profile = json.loads((APP / 'entry/build-profile.json5').read_text())
+    entry_profile['buildOption']['externalNativeOptions']['abiFilters'] = list(abis)
+    (project / 'entry/build-profile.json5').write_text(json.dumps(entry_profile, indent=2)+'\n')
     profile = json.loads((APP / 'build-profile.json5').read_text())
     profile['app']['signingConfigs'] = []
     for product in profile['app']['products']:
@@ -90,11 +95,11 @@ def mobile_project():
     return project
 
 
-def build_native(native, xmake, env, *, mobile=False):
+def build_native(native, xmake, env, *, mobile=False, abi='arm64-v8a'):
     if not (ROOT / 'deps/submodules/minirtc/src/api/minirtc.h').exists():
         raise SystemExit('Run git submodule update --init --recursive first.')
     bootstrap(env)
-    run([xmake, 'f', '-P', APP / 'native', '-y', '-p', 'harmony', '-a', 'arm64-v8a',
+    run([xmake, 'f', '-P', APP / 'native', '-y', '-p', 'harmony', '-a', abi,
          '-m', 'release', '--toolchain=hdk', '--sdk=' + str(native),
          '--policies=package.precompiled:n', '-o', CACHE / 'build'], cwd=APP / 'native', env=env)
     # The PC client links MiniRTC directly; it has no separate session core.
@@ -118,28 +123,35 @@ def main():
     group.add_argument('--hap-only', action='store_true', help='Use an already built native library')
     parser.add_argument('--release', action='store_true')
     parser.add_argument('--mobile', action='store_true', help='Build a controller-only phone/tablet HAP without PC permissions or signing material')
+    parser.add_argument('--abi', choices=['arm64-v8a', 'x86_64', 'all'], default='arm64-v8a',
+                        help='Mobile native ABI. Use all to package arm64-v8a and x86_64 together.')
     args, desktop_args = parser.parse_known_args()
+    if not args.mobile and args.abi != 'arm64-v8a':
+        parser.error('--abi other than arm64-v8a requires --mobile')
     if not args.mobile and not args.native_only:
         run([sys.executable, APP / 'scripts/build_desktop.py', *sys.argv[1:]], cwd=ROOT)
         return
     if desktop_args:
         parser.error('unrecognized arguments: ' + ' '.join(desktop_args))
+    abis = ('arm64-v8a', 'x86_64') if args.abi == 'all' else (args.abi,)
     with build_lock():
         studio, native, xmake, env = environment()
         if not args.hap_only:
-            build_native(native, xmake, env, mobile=args.mobile)
+            for architecture in abis:
+                build_native(native, xmake, env, mobile=args.mobile, abi=architecture)
         if not args.native_only:
-            if not (CACHE / 'mobile-libs/arm64-v8a/libcrossdesk_harmony_core.so').is_file():
-                raise SystemExit('Build the mobile core first: python3 apps/harmony/scripts/build.py --mobile --native-only')
-            project = mobile_project()
+            for architecture in abis:
+                if not (CACHE / 'mobile-libs' / architecture / 'libcrossdesk_harmony_core.so').is_file():
+                    raise SystemExit(f'Missing {architecture} mobile core. Build it with --mobile --native-only --abi {architecture}.')
+            project = mobile_project(args.abi)
             run([sys.executable, APP / 'scripts/generate_mobile_resources.py', '--output',
                  project / 'entry/src/main/resources/rawfile'], env=env)
             run([studio / 'tools/ohpm/bin/ohpm', 'install'], cwd=project, env=env)
             run([studio / 'tools/hvigor/bin/hvigorw', '--mode', 'module', '-p', 'product=default',
                  '-p', 'module=entry@default', '-p', 'buildMode=' + ('release' if args.release else 'debug'),
                  'assembleHap', '--no-daemon'], cwd=project, env=env)
-            for hap in sorted((project / 'entry/build/default/outputs').rglob('*.hap')):
-                run([sys.executable, APP / 'tests/verify_hap.py', hap, '--mobile'], env=env)
+            hap = project / 'entry/build/default/outputs/default/entry-default-unsigned.hap'
+            run([sys.executable, APP / 'tests/verify_hap.py', hap, '--mobile', '--abi', args.abi], env=env)
 
 
 if __name__ == '__main__':

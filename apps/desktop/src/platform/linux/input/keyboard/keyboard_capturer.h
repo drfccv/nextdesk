@@ -11,6 +11,7 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -24,6 +25,8 @@ struct DBusMessageIter;
 struct _XDisplay;
 
 namespace crossdesk {
+
+class WaylandEisInput;
 
 class PlatformKeyboardCapturer final : public KeyboardCapturer {
  public:
@@ -79,8 +82,7 @@ class PlatformKeyboardCapturer final : public KeyboardCapturer {
   std::thread event_thread_;
   std::mutex x11_injection_mutex_;
   bool x11_xtest_available_ = false;
-  bool use_wayland_portal_ = false;
-  bool wayland_init_attempted_ = false;
+  std::shared_ptr<WaylandEisInput> eis_;
   DBusConnection* dbus_connection_ = nullptr;
   std::string wayland_session_handle_;
 };

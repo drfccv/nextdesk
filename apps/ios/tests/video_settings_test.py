@@ -39,7 +39,7 @@ enum VideoSettingsTests {
                         let settings = RemoteVideoSettings(quality: quality,
                             frameRate: frameRate, preference: preference)
                         let valid = (0...2).contains(quality) &&
-                            [30, 60].contains(frameRate) && (0...2).contains(preference)
+                            [30, 60, 90, 120].contains(frameRate) && (0...2).contains(preference)
                         expect((state.begin(settings) != nil) == valid,
                                "Only desktop protocol values can be submitted")
                     }

@@ -20,6 +20,7 @@ RemoteInputDispatcher::~RemoteInputDispatcher() { Stop(); }
 
 bool RemoteInputDispatcher::Accepts(const RemoteAction& action) {
   return action.type == ControlType::mouse ||
+         action.type == ControlType::touch ||
          action.type == ControlType::keyboard ||
          action.type == ControlType::keyboard_state ||
          action.type == ControlType::text_input ||
@@ -108,7 +109,13 @@ void RemoteInputDispatcher::Stop() {
 }
 
 bool RemoteInputDispatcher::IsMove(const RemoteAction& action) {
-  return action.type == ControlType::mouse && action.m.flag == MouseFlag::move;
+  if (action.type == ControlType::mouse)
+    return action.m.flag == MouseFlag::move;
+  // A touch move frame is superseded by the next one. Without this the queue
+  // grows during a fast drag and the pointer visibly lags the finger; only the
+  // tail is replaced, so start/end/cancel still keep their order.
+  return action.type == ControlType::touch &&
+         action.t.phase == TouchPhase::move;
 }
 
 unsigned RemoteInputDispatcher::MouseUpMask(const RemoteAction& action) {

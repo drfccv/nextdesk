@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <thread>
+#include <utility>
 
 namespace crossdesk::lan {
 namespace {
@@ -39,6 +40,15 @@ void Wipe(std::string& text) {
   if (!text.empty()) OPENSSL_cleanse(text.data(), text.size());
   text.clear();
 }
+struct WipeOnExit {
+  std::string& text;
+  ~WipeOnExit() { Wipe(text); }
+};
+struct SecretText {
+  explicit SecretText(const std::string& text) : value(text) {}
+  ~SecretText() { Wipe(value); }
+  std::string value;
+};
 const char* FailureReason(const Session& s, const char* fallback) {
   switch (s.failure_code.load()) {
     case MiniRtcDirectInvalidSignal:
@@ -127,17 +137,79 @@ SessionManager::~SessionManager() {
   Wipe(new_password_);
   Wipe(access_password_);
 }
+bool SessionManager::InboundCredentialsReady() const {
+  const auto mode = inbound_password_mode();
+  return (mode == InboundPasswordMode::Security ||
+          Identity::CurrentVerifier(identity_.verifier())) &&
+         (mode == InboundPasswordMode::Temporary || has_security_password());
+}
+void SessionManager::InvalidatePendingInboundAuth() {
+  ++epoch_;
+  for (auto& [_, s] : sessions_) {
+    if (s->incoming && !s->closing && !s->authorized) {
+      if (s->auth_request.empty())
+        Close(s, "CredentialsChanged");
+      else
+        Fail(s, "CredentialsChanged");
+    }
+  }
+}
+bool SessionManager::SetInboundPasswordMode(InboundPasswordMode mode) {
+  if (stopping_ || controller_peer_) return false;
+  if (mode == inbound_password_mode()) return true;
+  if (mode != InboundPasswordMode::Temporary && !has_security_password()) {
+    hooks_.error("LAN security password is not ready");
+    return false;
+  }
+  if (mode != InboundPasswordMode::Security &&
+      !Identity::CurrentVerifier(identity_.verifier())) {
+    hooks_.error("LAN password is not ready");
+    return false;
+  }
+  try {
+    identity_.SaveInboundPasswordMode(mode);
+  } catch (const std::exception& e) {
+    hooks_.error(e.what());
+    return false;
+  }
+  InvalidatePendingInboundAuth();
+  interface_check_ = {};
+  return true;
+}
+void SessionManager::SetIngressAllowed(bool allowed) {
+  if (stopping_ || controller_peer_ || ingress_allowed_ == allowed) return;
+  ingress_allowed_ = allowed;
+  interface_check_ = {};
+  if (allowed) return;
+  for (const auto& [_, listener] : listeners_)
+    transport_.StopAccept(listener.id);
+  listeners_.clear();
+  listener_errors_.clear();
+  listener_warnings_.clear();
+  for (auto& [_, s] : sessions_)
+    if (s->incoming) Close(s, "IngressDisabled");
+}
 void SessionManager::Configure(const std::string& address, unsigned port) {
-  if (stopping_) return;
+  if (stopping_ || controller_peer_) return;
   if (!port || port > 65535) throw std::runtime_error("Invalid LAN port");
-  if (!Identity::CurrentVerifier(identity_.verifier()))
+  const auto binding = identity_.listen_all() ? kAllInterfaces : address;
+  if (!ingress_allowed_) {
+    identity_.SaveSettings(binding, port);
+    return;
+  }
+  if (!InboundCredentialsReady())
     throw std::runtime_error("LAN password is not ready");
-  ReplaceListener(identity_.listen_all() ? kAllInterfaces : address, port,
-                  true);
+  ReplaceListener(binding, port, true);
 }
 void SessionManager::SetListenAll(bool enabled) {
-  if (stopping_ || enabled == identity_.listen_all()) return;
-  if (!Identity::CurrentVerifier(identity_.verifier()))
+  if (stopping_ || controller_peer_ || enabled == identity_.listen_all())
+    return;
+  if (!ingress_allowed_) {
+    identity_.SaveListenerMode(enabled, {});
+    interface_check_ = {};
+    return;
+  }
+  if (!InboundCredentialsReady())
     throw std::runtime_error("LAN password is not ready");
   const auto interfaces = LocalIpInterfaces(!enabled);
   const auto previous = listeners_;
@@ -215,45 +287,67 @@ void SessionManager::RetireListener(uint64_t id) {
       Close(s, "ListenerChanged");
 }
 void SessionManager::ResetPassword() {
-  if (stopping_ || reset_job_.valid()) return;
-  reset_job_ =
-      std::async(std::launch::async, [current = access_password_]() mutable {
-        try {
-          for (;;) {
-            auto result = Identity::GeneratePassword();
-            if (result.first != current) {
-              Wipe(current);
-              return result;
-            }
-            Wipe(result.first);
-          }
-        } catch (...) {
-          Wipe(current);
-          throw;
+  if (controller_peer_ || stopping_ || reset_job_.valid() ||
+      security_job_.valid())
+    return;
+  auto current = std::make_shared<SecretText>(access_password_);
+  reset_job_ = std::async(
+      std::launch::async,
+      [current = std::move(current),
+       security = has_security_password() ? identity_.security_verifier()
+                                          : Json{}] {
+        WipeOnExit wipe_current{current->value};
+        for (;;) {
+          auto [password, verifier] = Identity::GeneratePassword();
+          WipeOnExit wipe_candidate{password};
+          if (password != current->value &&
+              !Identity::VerifyPassword(security, password))
+            return std::make_pair(password, std::move(verifier));
         }
       });
 }
 void SessionManager::SetPassword(std::string password) {
-  if (!ValidPassword(password)) {
-    Wipe(password);
+  WipeOnExit wipe_password{password};
+  if (!ValidPassword(password))
     throw std::runtime_error(
         "LAN password must contain exactly 6 ASCII letters or digits");
-  }
-  if (stopping_ || reset_job_.valid() ||
+  if (controller_peer_ || stopping_ || reset_job_.valid() ||
+      security_job_.valid() ||
       (password == access_password_ &&
-       Identity::CurrentVerifier(identity_.verifier()))) {
-    Wipe(password);
+       Identity::CurrentVerifier(identity_.verifier())))
     return;
-  }
+  auto secret = std::make_shared<SecretText>(password);
   reset_job_ = std::async(
-      std::launch::async, [password = std::move(password)]() mutable {
-        try {
-          auto record = Identity::RegisterPassword(password);
-          return std::make_pair(std::move(password), std::move(record));
-        } catch (...) {
-          Wipe(password);
-          throw;
-        }
+      std::launch::async,
+      [secret = std::move(secret),
+       security = has_security_password() ? identity_.security_verifier()
+                                          : Json{}] {
+        WipeOnExit wipe{secret->value};
+        if (Identity::VerifyPassword(security, secret->value))
+          throw std::runtime_error("LAN passwords must be different");
+        auto record = Identity::RegisterPassword(secret->value);
+        return std::make_pair(secret->value, std::move(record));
+      });
+}
+void SessionManager::SetSecurityPassword(std::string password) {
+  WipeOnExit wipe_password{password};
+  if (!ValidPassword(password))
+    throw std::runtime_error(
+        "LAN password must contain exactly 6 ASCII letters or digits");
+  if (controller_peer_ || stopping_ || reset_job_.valid() ||
+      security_job_.valid())
+    return;
+  if (password == access_password_)
+    throw std::runtime_error("LAN passwords must be different");
+  auto secret = std::make_shared<SecretText>(password);
+  security_job_ = std::async(
+      std::launch::async,
+      [secret = std::move(secret), temporary = identity_.verifier()] {
+        WipeOnExit wipe{secret->value};
+        // A current verifier can exist without a locally displayable password.
+        if (Identity::VerifyPassword(temporary, secret->value))
+          throw std::runtime_error("LAN passwords must be different");
+        return Identity::RegisterPassword(secret->value);
       });
 }
 void SessionManager::SetListenerError(const std::string& address, unsigned port,
@@ -284,7 +378,7 @@ std::optional<SessionManager::ListenerIssue> SessionManager::TakeListenerWarning
   return issue;
 }
 void SessionManager::RefreshListeners() {
-  if (stopping_ || !Identity::CurrentVerifier(identity_.verifier())) return;
+  if (stopping_ || !ingress_allowed_ || !InboundCredentialsReady()) return;
   const auto available = [&](const auto& address) {
     if (identity_.listen_all()) return address == kAllInterfaces;
     return std::any_of(interfaces_.begin(), interfaces_.end(),
@@ -489,42 +583,51 @@ void SessionManager::Message(const SessionPtr& s, const std::string& text) {
     Capable(j, s->channel->remote_address.find(':') != std::string::npos);
     s->auth_request = j.at("request_id");
     auto& submitted = j["password"].get_ref<std::string&>();
-    if (!ValidPassword(submitted)) {
-      Wipe(submitted);
+    WipeOnExit wipe_submitted{submitted};
+    if (!ingress_allowed_ || !InboundCredentialsReady() ||
+        !ValidPassword(submitted)) {
       Fail(s, "InvalidCredentials");
       return;
     }
     if (auth_jobs_.size() >= 2) {
-      Wipe(submitted);
       Fail(s, "Busy", 1);
       return;
     }
-    const auto delay =
-        credential_work_limiter_.Admit(s->channel->remote_address);
+    const auto mode = inbound_password_mode();
+    // Reserve the same source/device failure budgets once per submitted
+    // password, and charge one work unit per verifier. In Either mode both
+    // records are checked before returning, regardless of which one matches.
+    const auto delay = credential_work_limiter_.Admit(
+        s->channel->remote_address, mode == InboundPasswordMode::Either ? 2 : 1);
     if (delay > 0) {
-      Wipe(submitted);
       Fail(s, "AuthenticationRateLimited", delay);
       return;
     }
+    auto password = std::make_shared<SecretText>(submitted);
     s->phase = Session::Authenticating;
     auth_jobs_.push_back(
-        {s,
-         std::async(std::launch::async,
-                    [this, password = std::exchange(submitted, {}),
-                     record = identity_.verifier(),
-                     source = s->channel->remote_address,
-                     target = identity_.id()]() mutable {
-                      try {
-                        auto result = auth_limiter_.Verify(source, target, [&] {
-                          return Identity::VerifyPassword(record, password);
-                        });
-                        Wipe(password);
-                        return result;
-                      } catch (...) {
-                        Wipe(password);
-                        throw;
-                      }
-                    })});
+        {s, std::async(
+                std::launch::async,
+                [this, password = std::move(password), mode,
+                 temporary = mode != InboundPasswordMode::Security
+                                 ? identity_.verifier()
+                                 : Json{},
+                 security = mode != InboundPasswordMode::Temporary
+                                ? identity_.security_verifier()
+                                : Json{},
+                 source = s->channel->remote_address,
+                 target = identity_.id()] {
+                  WipeOnExit wipe{password->value};
+                  return auth_limiter_.Verify(source, target, [&] {
+                    const bool temporary_match =
+                        mode != InboundPasswordMode::Security &&
+                        Identity::VerifyPassword(temporary, password->value);
+                    const bool security_match =
+                        mode != InboundPasswordMode::Temporary &&
+                        Identity::VerifyPassword(security, password->value);
+                    return temporary_match || security_match;
+                  });
+                })});
     return;
   }
   if (s->phase == Session::AwaitAuthResult) {
@@ -613,7 +716,7 @@ void SessionManager::Stop() {
 bool SessionManager::Quiescent() const {
   return (!stopping_ || network_drained_) && sessions_.empty() &&
          auth_jobs_.empty() && prepare_jobs_.empty() && cleanup_jobs_.empty() &&
-         !reset_job_.valid();
+         !reset_job_.valid() && !security_job_.valid();
 }
 std::string SessionManager::PendingWork() const {
   return "sessions=" + std::to_string(sessions_.size()) +
@@ -621,31 +724,37 @@ std::string SessionManager::PendingWork() const {
          ", preparing=" + std::to_string(prepare_jobs_.size()) +
          ", cleanup=" + std::to_string(cleanup_jobs_.size()) +
          ", reset=" + std::to_string(reset_job_.valid()) +
+         ", security=" + std::to_string(security_job_.valid()) +
          ", network_drained=" + std::to_string(network_drained_);
 }
 void SessionManager::Tick() {
   if (Ready(reset_job_)) {
     try {
       auto [password, verifier] = reset_job_.get();
+      WipeOnExit wipe{password};
       if (!stopping_) {
-        const bool changed = verifier != identity_.verifier();
-        try {
-          identity_.SetPassword(password, verifier);
-        } catch (...) {
-          Wipe(password);
-          throw;
-        }
-        if (changed) ++epoch_;
+        identity_.SetPassword(password, verifier);
+        if (inbound_password_mode() != InboundPasswordMode::Security)
+          InvalidatePendingInboundAuth();
         Wipe(new_password_);
         Wipe(access_password_);
         access_password_ = password;
-        new_password_ = std::move(password);
-        for (auto& [_, s] : sessions_)
-          if (s->incoming && !s->authorized && s->epoch != epoch_)
-            Fail(s, "CredentialsChanged");
+        new_password_ = password;
         interface_check_ = {};  // Start listening as soon as credentials are ready.
-      } else
-        Wipe(password);
+      }
+    } catch (const std::exception& e) {
+      hooks_.error(e.what());
+    }
+  }
+  if (Ready(security_job_)) {
+    try {
+      auto verifier = security_job_.get();
+      if (!stopping_) {
+        identity_.SaveSecurityVerifier(verifier);
+        if (inbound_password_mode() != InboundPasswordMode::Temporary)
+          InvalidatePendingInboundAuth();
+        interface_check_ = {};
+      }
     } catch (const std::exception& e) {
       hooks_.error(e.what());
     }
@@ -664,7 +773,8 @@ void SessionManager::Tick() {
       failed = true;
     }
     it = auth_jobs_.erase(it);
-    if (s->closing || stopping_ || s->epoch != epoch_) continue;
+    if (s->closing || stopping_ || !ingress_allowed_ || s->epoch != epoch_)
+      continue;
     if (failed) {
       Fail(s, "Busy", 1);
     } else if (result.retry_after > 0) {
@@ -694,7 +804,8 @@ void SessionManager::Tick() {
       s->failed = true;
     }
     it = prepare_jobs_.erase(it);
-    if (s->closing || stopping_ || (s->incoming && s->epoch != epoch_)) {
+    if (s->closing || stopping_ ||
+        (s->incoming && (!ingress_allowed_ || s->epoch != epoch_))) {
       Dispose(s);
       continue;
     }
@@ -735,9 +846,9 @@ void SessionManager::Tick() {
             return entry.second.id == event.channel->listener;
           });
       if (event.kind != Transport::Event::Open || !event.channel->incoming ||
-          stopping_ || listener == listeners_.end() ||
-          event.channel->listener != listener->second.id) {
+          stopping_ || !ingress_allowed_ || listener == listeners_.end()) {
         transport_.Close(event.channel);
+        Wipe(event.payload);
         continue;
       }
       auto s = std::make_shared<Session>();
@@ -749,7 +860,10 @@ void SessionManager::Tick() {
       it = sessions_.find(event.channel->id);
     }
     auto s = it->second;
-    if (s->closing) continue;
+    if (s->closing) {
+      Wipe(event.payload);
+      continue;
+    }
     if (event.kind == Transport::Event::Open) {
       s->deadline = Clock::now() + std::chrono::seconds(10);
       s->phase = s->incoming ? Session::AwaitAuth : Session::AwaitAuthResult;
@@ -813,7 +927,7 @@ void SessionManager::Tick() {
       }
     if (s->ready.exchange(false) && !s->closing && !s->failed) {
       if (s->phase != Session::Negotiating || stopping_ ||
-          (s->incoming && s->epoch != epoch_)) {
+          (s->incoming && (!ingress_allowed_ || s->epoch != epoch_))) {
         Fail(s, "CredentialsChanged");
         continue;
       }
@@ -862,7 +976,7 @@ void SessionManager::Tick() {
   }
   if (stopping_ && !network_drained_ && sessions_.empty() &&
       auth_jobs_.empty() && prepare_jobs_.empty() && cleanup_jobs_.empty() &&
-      !reset_job_.valid()) {
+      !reset_job_.valid() && !security_job_.valid()) {
     transport_.Shutdown();
     network_drained_ = true;
   }

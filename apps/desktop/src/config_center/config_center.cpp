@@ -37,6 +37,17 @@ struct ConfigCenter::IniStorage : CSimpleIniA {
 
 namespace {
 
+constexpr char kAllowIncomingControl[] = "allow_incoming_control";
+constexpr char kSharedHostConfigVersion[] = "shared_identity_config_version";
+
+bool ReadIncomingControl(const CSimpleIniA& ini, const char* section,
+                         bool missing_allowed) {
+  // Accept only the exact value written by Save/StoreValues; SimpleIni's
+  // permissive bool parser also accepts strings beginning with true prefixes.
+  const char* value = ini.GetValue(section, kAllowIncomingControl, nullptr);
+  return value ? std::strcmp(value, "true") == 0 : missing_allowed;
+}
+
 bool IsValidTurnModeValue(long value) {
   return value >= static_cast<long>(ConfigCenter::TURN_MODE::DISABLED) &&
          value <= static_cast<long>(ConfigCenter::TURN_MODE::FORCE_TCP);
@@ -83,13 +94,18 @@ int ConfigCenter::Load() {
       // An unreadable existing configuration must not silently disable access
       // restrictions or overwrite the user's settings with default values.
       trusted_devices_only_.store(true);
+      allow_incoming_control_.store(false);
       LOG_ERROR("Cannot read existing configuration; restricting incoming connections");
       return -1;
     }
-    Save();
+    // Keep first-run hosting compatible, but stay closed if the new config
+    // cannot be written.
+    allow_incoming_control_.store(true);
+    if (Save() != 0) allow_incoming_control_.store(false);
     return -1;
   }
 
+  const bool legacy_config = ini_->GetSection(section_) != nullptr;
   bool persist_config_migration = false;
   // Hardware codecs are always preferred, with software fallback in MiniRTC.
   persist_config_migration |= ini_->Delete(section_, "hardware_video_codec");
@@ -211,6 +227,7 @@ int ConfigCenter::Load() {
   trusted_devices_only_.store(
       ini_->GetValue(section_, "trusted_devices_only", nullptr) != nullptr &&
       ini_->GetBoolValue(section_, "trusted_devices_only", true));
+  allow_incoming_control_.store(ReadIncomingControl(*ini_, section_, legacy_config));
   save_remote_previews_.store(
       ini_->GetBoolValue(section_, "save_remote_previews", true));
   pause_video_when_minimized_.store(
@@ -339,6 +356,7 @@ int ConfigCenter::Save() {
   ini_->SetBoolValue(section_, "privacy_black_screen", privacy_black_screen_.load());
   ini_->SetBoolValue(section_, "lock_on_disconnect", lock_on_disconnect_.load());
   ini_->SetBoolValue(section_, "trusted_devices_only", trusted_devices_only_.load());
+  ini_->SetBoolValue(section_, kAllowIncomingControl, IsIncomingControlAllowed());
   ini_->SetBoolValue(section_, "save_remote_previews",
                     save_remote_previews_.load());
   ini_->SetBoolValue(section_, "pause_video_when_minimized",
@@ -360,10 +378,10 @@ int ConfigCenter::Save() {
   return 0;
 }
 
-std::string ConfigCenter::ExportSharedHostConfig() const {
+std::string ConfigCenter::ExportSharedHostConfig(std::optional<bool> ingress_override) const {
   CSimpleIniA host;
   host.SetUnicode(true);
-  host.SetLongValue(section_, "shared_identity_config_version", 1);
+  host.SetLongValue(section_, kSharedHostConfigVersion, 1);
   host.SetBoolValue(section_, "enable_self_hosted", enable_self_hosted_);
   host.SetValue(section_, "signal_server_host", signal_server_host_.c_str());
   host.SetLongValue(section_, "signal_server_port", signal_server_port_);
@@ -374,6 +392,8 @@ std::string ConfigCenter::ExportSharedHostConfig() const {
                     disable_receiver_padding_probing_);
   host.SetLongValue(section_, "video_encode_format", static_cast<long>(video_encode_format_));
   host.SetBoolValue(section_, "trusted_devices_only", trusted_devices_only_.load());
+  host.SetBoolValue(section_, kAllowIncomingControl,
+                    ingress_override.value_or(IsIncomingControlAllowed()));
   host.SetBoolValue(section_, "lock_on_disconnect", lock_on_disconnect_.load());
   host.SetBoolValue(section_, "enable_privacy_screen", false);
   host.SetBoolValue(section_, "save_remote_previews", false);
@@ -383,11 +403,24 @@ std::string ConfigCenter::ExportSharedHostConfig() const {
   return contents;
 }
 
-int ConfigCenter::ApplySharedHostConfig(const std::string& contents) {
+bool ConfigCenter::SharedHostAllowsIncomingControl(const std::string& contents) {
+  CSimpleIniA host;
+  host.SetUnicode(true);
+  return host.LoadData(contents.data(), contents.size()) >= 0 &&
+         std::strcmp(host.GetValue("Settings", kSharedHostConfigVersion, ""), "1") == 0 &&
+         ReadIncomingControl(host, "Settings", true);
+}
+
+int ConfigCenter::ApplySharedHostConfig(const std::string& contents, bool import_ingress) {
   CSimpleIniA host;
   host.SetUnicode(true);
   if (host.LoadData(contents.c_str(), contents.size()) < 0 ||
-      host.GetLongValue(section_, "shared_identity_config_version", 0) != 1) return -1;
+      std::strcmp(host.GetValue(section_, kSharedHostConfigVersion, ""), "1") != 0) return -1;
+  // An older snapshot omits this field; preserve the receiving profile's
+  // policy instead of treating omission as a request to enable it.
+  const bool incoming = import_ingress
+      ? ReadIncomingControl(host, section_, IsIncomingControlAllowed())
+      : IsIncomingControlAllowed();
   const bool self_hosted = host.GetBoolValue(section_, "enable_self_hosted", false);
   const std::string server = host.GetValue(section_, "signal_server_host", "");
   const long port = host.GetLongValue(section_, "signal_server_port", 0);
@@ -414,6 +447,7 @@ int ConfigCenter::ApplySharedHostConfig(const std::string& contents) {
                    {"disable_receiver_padding_probing",
                     disable_receiver_padding_probing ? "true" : "false"},
                    {"trusted_devices_only", trusted ? "true" : "false"},
+                    {kAllowIncomingControl, incoming ? "true" : "false"},
                    {"lock_on_disconnect", lock ? "true" : "false"}}) != 0) return -1;
   enable_self_hosted_ = self_hosted;
   signal_server_host_ = server;
@@ -424,6 +458,7 @@ int ConfigCenter::ApplySharedHostConfig(const std::string& contents) {
   disable_receiver_padding_probing_ = disable_receiver_padding_probing;
   video_encode_format_ = static_cast<VIDEO_ENCODE_FORMAT>(codec);
   trusted_devices_only_.store(trusted);
+  allow_incoming_control_.store(incoming);
   lock_on_disconnect_.store(lock);
   return 0;
 }
@@ -545,14 +580,14 @@ int ConfigCenter::SetAutostart(bool enabled) {
   CommitIni(true);
   return 0;
 #else
-  const bool previous = IsAutostartEnabled("CrossDesk");
+  const bool previous = IsAutostartEnabled("NextDesk");
   const auto configure = [](bool value) {
-    return value ? EnableAutostart("CrossDesk") : DisableAutostart("CrossDesk");
+    return value ? EnableAutostart("NextDesk") : DisableAutostart("NextDesk");
   };
 #if defined(__linux__) && !defined(__OHOS__)
   // Repair old deb entries even when the saved boolean is unchanged, keeping
   // desktop-managed disabled flags and custom commands intact.
-  if (enabled && previous && !platform::MigrateLegacyAutostart("CrossDesk")) {
+  if (enabled && previous && !platform::MigrateLegacyAutostart("NextDesk")) {
     LOG_ERROR("Failed to migrate Linux autostart");
     return -1;
   }
@@ -639,6 +674,13 @@ int ConfigCenter::SetTrustedDevicesOnly(bool enabled) {
   return 0;
 }
 bool ConfigCenter::IsTrustedDevicesOnly() const { return trusted_devices_only_.load(); }
+
+int ConfigCenter::SetAllowIncomingControl(bool allowed) {
+  if (StoreValues({{kAllowIncomingControl, allowed ? "true" : "false"}}) != 0)
+    return -1;
+  allow_incoming_control_.store(allowed);
+  return 0;
+}
 
 int ConfigCenter::SetLockOnDisconnect(bool enabled) {
   if (StoreValues({{"lock_on_disconnect", enabled ? "true" : "false"}}) != 0)
@@ -802,7 +844,7 @@ bool ConfigCenter::IsEnableAutostart() const {
 #elif defined(__linux__) && !defined(__OHOS__)
   // Uninstalling or desktop startup settings can remove the registration while
   // leaving config.ini intact. Report the actual entry, not the saved intent.
-  return IsAutostartEnabled("CrossDesk");
+  return IsAutostartEnabled("NextDesk");
 #else
   return enable_autostart_;
 #endif

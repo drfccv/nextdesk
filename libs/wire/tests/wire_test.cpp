@@ -5,8 +5,10 @@
 #include <string>
 
 #include <display_stream_id.h>
+#include <device_wallpaper.h>
 #include <file_transfer_format.h>
 #include <remote_action.h>
+#include <preview_subscription.h>
 #include <stream_names.h>
 
 namespace {
@@ -73,6 +75,56 @@ int main() {
                    parsed_mouse.m.flag == mouse.m.flag,
                "mouse JSON round trip changed fields");
 
+  ok &= Expect(static_cast<int>(crossdesk::ControlType::touch) == 17 &&
+                   static_cast<int>(crossdesk::TouchPhase::undefined) == 0 &&
+                   static_cast<int>(crossdesk::TouchPhase::start) == 1 &&
+                   static_cast<int>(crossdesk::TouchPhase::move) == 2 &&
+                   static_cast<int>(crossdesk::TouchPhase::end) == 3 &&
+                   static_cast<int>(crossdesk::TouchPhase::cancel) == 4,
+               "touch wire values changed");
+
+  crossdesk::RemoteAction touch{};
+  touch.type = crossdesk::ControlType::touch;
+  touch.t.seq = 7;
+  touch.t.phase = crossdesk::TouchPhase::start;
+  touch.t.point_count = 2;
+  touch.t.points[0] = {0, 0.25f, 0.75f, 0.01f, 0.02f, 0.0f, 0.5f};
+  touch.t.points[1] = {3, 1.0f, 0.0f, 0.03f, 0.04f, 90.0f, 1.0f};
+  crossdesk::RemoteAction parsed_touch{};
+  ok &= Expect(parsed_touch.from_json(touch.to_json()),
+               "touch JSON should decode");
+  ok &= Expect(parsed_touch.type == crossdesk::ControlType::touch &&
+                   parsed_touch.t.seq == 7 &&
+                   parsed_touch.t.phase == crossdesk::TouchPhase::start &&
+                   parsed_touch.t.point_count == 2 &&
+                   parsed_touch.t.points[0].id == 0 &&
+                   parsed_touch.t.points[0].x == 0.25f &&
+                   parsed_touch.t.points[0].y == 0.75f &&
+                   parsed_touch.t.points[0].pressure == 0.5f &&
+                   parsed_touch.t.points[1].id == 3 &&
+                   parsed_touch.t.points[1].x == 1.0f &&
+                   parsed_touch.t.points[1].angle == 90.0f,
+               "touch JSON round trip changed fields");
+
+  crossdesk::RemoteAction overflowing_touch = touch;
+  overflowing_touch.t.point_count = crossdesk::kMaxTouchPoints + 4;
+  crossdesk::RemoteAction parsed_overflow{};
+  ok &= Expect(parsed_overflow.from_json(overflowing_touch.to_json()) &&
+                   parsed_overflow.t.point_count == crossdesk::kMaxTouchPoints,
+               "touch point count should be clamped at the wire limit");
+
+  crossdesk::RemoteAction bad_touch_phase{};
+  ok &= Expect(!bad_touch_phase.from_json(
+                   "{\"touch\":{\"phase\":9,\"points\":[],\"seq\":1},"
+                   "\"type\":17}"),
+               "unknown touch phase should be rejected");
+
+  crossdesk::RemoteAction bad_touch_coordinate{};
+  ok &= Expect(!bad_touch_coordinate.from_json(
+                   "{\"touch\":{\"phase\":2,\"points\":[{\"id\":0,"
+                   "\"x\":\"NaN\",\"y\":0.5}],\"seq\":1},\"type\":17}"),
+               "non-numeric touch coordinate should be rejected");
+
   crossdesk::RemoteAction cursor{};
   cursor.type = crossdesk::ControlType::cursor_state;
   cursor.cs = {42, true, crossdesk::RemoteCursorShape::pointer,
@@ -136,6 +188,7 @@ int main() {
   std::strcpy(host.i.host_name, "Test Mac");
   std::strcpy(host.i.app_version, "1.5.3-2-20260928");
   host.i.platform = crossdesk::HostPlatform::MacOS;
+  host.i.supports_device_wallpaper = true;
   host.i.host_name_size = std::strlen(host.i.host_name);
   host.i.display_list = display_names;
   host.i.display_num = 1;
@@ -149,6 +202,7 @@ int main() {
                    std::string(parsed_host.i.host_name) == "Test Mac" &&
                    std::string(parsed_host.i.app_version) == "1.5.3-2-20260928" &&
                    parsed_host.i.platform == crossdesk::HostPlatform::MacOS &&
+                   parsed_host.i.supports_device_wallpaper &&
                    std::string(parsed_host.i.display_list[0]) ==
                        "Built-in Display" &&
                    parsed_host.i.right[0] == 2560 &&
@@ -163,6 +217,32 @@ int main() {
                "host factory should advertise the app version");
   crossdesk::FreeRemoteAction(parsed_host);
   crossdesk::FreeRemoteAction(advertised);
+
+  ok &= Expect(crossdesk::DeviceWallpaperBase64(R"({"type":"device_wallpaper","jpeg":"/9j/2Q=="})") == "/9j/2Q==" &&
+                   crossdesk::DeviceWallpaperBase64(crossdesk::kDeviceWallpaperRequest).empty() &&
+                   crossdesk::DeviceWallpaperBase64(R"({"type":"device_wallpaper","jpeg":"!!!="})").empty() &&
+                   crossdesk::DeviceWallpaperBase64(R"({"type":"device_wallpaper","jpeg":123})").empty() &&
+                   crossdesk::DeviceWallpaperBase64(std::string(crossdesk::kMaxWallpaperMessageBytes + 1, 'A')).empty(),
+               "wallpaper messages must carry a bounded base64 string");
+
+  auto video_host = crossdesk::MakeHostInformation("Video host", {}, true);
+  video_host.i.supports_video_settings = true;
+  ok &= Expect(parsed_host.from_json(video_host.to_json()) &&
+                   parsed_host.video_frame_rates == std::vector<int>({30, 60}),
+               "older hosts should offer 30 and 60 fps");
+  crossdesk::FreeRemoteAction(parsed_host);
+  video_host.video_frame_rates = {120, 90, 999, 60, 30, 90};
+  ok &= Expect(parsed_host.from_json(video_host.to_json()) &&
+                   parsed_host.video_frame_rates == std::vector<int>({30, 60, 90, 120}),
+               "advertised rates should be validated, sorted, and deduplicated");
+  crossdesk::FreeRemoteAction(parsed_host);
+  crossdesk::FreeRemoteAction(video_host);
+
+  auto high_rate_preview = crossdesk::PreviewSubscription::Interactive(2, 120, 0);
+  high_rate_preview.request_id = 1;
+  const auto decoded_preview = crossdesk::PreviewSubscription::Parse(high_rate_preview.ToJson());
+  ok &= Expect(decoded_preview && decoded_preview->frame_rate == 120 && decoded_preview->fps == 60,
+               "interactive preview demand should preserve the high encoder frame rate");
 
   // The platform is optional metadata, not a requirement for connecting.
   for (const auto& platform : std::vector<std::string>{

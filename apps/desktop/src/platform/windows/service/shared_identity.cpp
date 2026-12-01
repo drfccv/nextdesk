@@ -325,6 +325,22 @@ bool SharedHostIdentity::Publish(const std::string& host_config, std::string& er
   } catch (const std::exception& failure) { error = failure.what(); return false; }
 }
 
+bool SharedHostIdentity::PublishHostConfig(const std::string& host_config, std::string& error) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  error.clear();
+  try {
+    Require(!gui_ && lease_ != INVALID_HANDLE_VALUE, "Machine identity lease is unavailable");
+    Require(!host_config.empty(), "Shared host configuration is missing");
+    auto snapshot = Snapshot();
+    snapshot["host_config"] = host_config;
+    const auto contents = snapshot.dump();
+    Require(contents.size() <= 256 * 1024, "Shared identity is too large");
+    WriteMachine(kSnapshot, contents);
+    host_config_ = host_config;
+    return true;
+  } catch (const std::exception& failure) { error = failure.what(); return false; }
+}
+
 bool SharedHostIdentity::Prepare(const std::filesystem::path& cache,
     const std::filesystem::path& trusted, const std::string& host_config, std::string& error) {
   error.clear();

@@ -8,6 +8,7 @@
 #define _PREVIEW_BANDWIDTH_H_
 
 #include <algorithm>
+#include <remote_action.h>
 #include <cstddef>
 #include <cstdint>
 #include <vector>
@@ -26,7 +27,7 @@ struct PreviewBandwidthDemand {
     // repair traffic; the sender's congestion control may allocate less.
     const int64_t pixels = width > 0 && height > 0
         ? int64_t(width) * height : 3840LL * 2160;
-    const int64_t estimate = pixels * std::clamp(fps, 1, 60) * 15 / 100;
+    const int64_t estimate = pixels * std::clamp(fps, 1, kVideoFrameRates.back()) * 15 / 100;
     return int(std::clamp<int64_t>((estimate + 49'999) / 50'000 * 50'000,
                                    150'000, 20'000'000));
   }

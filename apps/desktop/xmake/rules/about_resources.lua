@@ -17,12 +17,14 @@ rule("crossdesk.about_resources")
             try {function() result = os.iorunv("git", table.join({"-C", directory}, args)) end}
             return result and result:trim() or ""
         end
-        local repository = "https://github.com/kunkundi/crossdesk"
+        local repository = (os.getenv("NEXTDESK_SOURCE_URL") or ""):trim():gsub("/+$", "")
         local revision = git(root, {"rev-parse", "HEAD"})
-        local source = repository .. (revision ~= "" and "/tree/" .. revision or "")
+        local source_modified = git(root, {"status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"}) ~= ""
+        local source = repository ~= "" and revision ~= "" and not source_modified
+            and repository .. "/tree/" .. revision or ""
         local mini_root = path.join(root, "deps/submodules/minirtc")
         local mini_revision = git(mini_root, {"rev-parse", "HEAD"})
-        local mini_source = "https://github.com/kunkundi/minirtc" ..
+        local mini_source = "https://github.com/drfccv/nextdesk" ..
             (mini_revision ~= "" and "/tree/" .. mini_revision or "")
         local catalog = json.decode(read("apps/ios/CrossDeskMobile/Resources/ThirdPartyLicenses.json"))
         local known = {}
@@ -39,9 +41,10 @@ rule("crossdesk.about_resources")
             aom = {"libaom", "https://aomedia.googlesource.com/aom/+/v"}
         }
         local components = {{
-            id = "crossdesk", name = "CrossDesk", version = config.get("CROSSDESK_VERSION") or "0.0.0",
+            id = "crossdesk", name = "NextDesk", version = config.get("CROSSDESK_VERSION") or "0.0.0",
             license = "GPL-3.0-only", sourceURL = source,
-            documents = {{title = "GNU GPL v3", text = read("LICENSE")}}
+            documents = {{title = "NextDesk — Modification and License Notice", text = read("NEXTDESK-NOTICE.txt")},
+                         {title = "GNU GPL v3", text = read("LICENSE")}}
         }, {
             id = "minirtc", name = "MiniRTC", version = mini_revision:sub(1, 12),
             license = "LGPL-3.0-only", sourceURL = mini_source,
@@ -107,7 +110,9 @@ rule("crossdesk.about_resources")
         local data = json.encode({components = components, revision = revision:sub(1, 12),
             releaseNotes = json.decode(read("apps/desktop/resources/release-notes.json")),
             sourceURL = source,
-            buildURL = repository .. "/blob/" .. (revision ~= "" and revision or "main") .. "/docs/BUILD_EN.md"},
+            sourceModified = source_modified,
+            feedbackURL = repository ~= "" and repository .. "/issues/new/choose" or "",
+            buildURL = source ~= "" and repository .. "/blob/" .. revision .. "/docs/BUILD_EN.md" or ""},
             {pure = true, orderkeys = true})
         -- A byte array avoids MSVC's limit on individual/concatenated string literals.
         local bytes = {}

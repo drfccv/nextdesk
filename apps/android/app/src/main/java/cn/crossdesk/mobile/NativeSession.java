@@ -44,6 +44,7 @@ final class NativeSession implements AutoCloseable {
     private static final ExecutorService RTC = Executors.newSingleThreadExecutor(r -> new Thread(r, "CrossDesk RTC"));
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Context context;
+    private final boolean debugBuild;
     private volatile Listener listener;
     private final SecretStore secrets;
     private final RemoteResolutionStore resolutionStore;
@@ -54,7 +55,10 @@ final class NativeSession implements AutoCloseable {
     private final int port;
     private long handle;
     private boolean signalReady, joining, started;
-    private volatile boolean connected, supportsTextInput;
+    private volatile boolean connected, supportsTextInput, supportsTouch;
+    private boolean supportsWallpaper, wallpaperRequested, wallpaperReceived;
+    private RemotePreviewStore wallpaperStore;
+    private RemotePreviewStore.Capture wallpaperTarget;
     final RemotePrivacyScreen privacyScreen = new RemotePrivacyScreen();
     private int signalState;
     private volatile long signalGeneration;
@@ -76,9 +80,33 @@ final class NativeSession implements AutoCloseable {
         if(!closed)main.postDelayed(this,1000);
     }};
     private final Runnable timeout;
+    private static final int MAX_FIRST_FRAME_REQUESTS = 4;
+    private int firstFrameRequests;
+    private final Runnable firstFrameTick = new Runnable() {
+        @Override public void run() {
+            execute(() -> {
+                if (!connected || handle == 0) return;
+                boolean request = firstFrameRequests < MAX_FIRST_FRAME_REQUESTS;
+                if (!nRecoverFirstFrame(handle, request)) return;
+                if (request) {
+                    firstFrameRequests++;
+                    if (!closed) main.postDelayed(this, 1800);
+                } else if (debugBuild) {
+                    android.util.Log.w("CrossDeskVideo", "No submitted frame after remote key frame requests");
+                }
+            });
+        }
+    };
+    // Called only on the RTC executor, alongside Surface and display changes.
+    private void watchFirstFrame() {
+        main.removeCallbacks(firstFrameTick);
+        firstFrameRequests = 0;
+        if (!closed && connected && surface != null) main.postDelayed(firstFrameTick, 750);
+    }
 
     NativeSession(Context context, String host, int port, String remote, String password, Listener listener) {
         this.context = context.getApplicationContext(); this.listener = listener;
+        debugBuild = (this.context.getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0;
         this.host = host; this.port = port; this.remote = remote; this.password = password;
         timeout = () -> fail(remote.isEmpty() ? L10n.tr("服务器连接超时，请检查服务器地址和网络")
                 : L10n.tr("连接超时，请检查设备 ID、服务器及远端在线状态"));
@@ -99,7 +127,9 @@ final class NativeSession implements AutoCloseable {
                 String certificates = controllerOnly ? "" : exportTrust().getAbsolutePath();
                 File logs = new File(context.getNoBackupFilesDir(), "logs");
                 if (!logs.isDirectory() && !logs.mkdirs()) throw new IllegalStateException("Log directory unavailable");
-                handle = nCreate(this, host, port, identity, logs.getAbsolutePath(), certificates, trustKey(context), controllerOnly);
+                handle = nCreate(this, host, port, identity, logs.getAbsolutePath(), certificates, trustKey(context), controllerOnly,
+                        (context.getApplicationInfo().flags &
+                                android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0);
                 if (handle == 0) { fail(L10n.tr("原生连接初始化失败")); return; }
                 nFileDirectory(handle,new File(documents.directory,"received").getAbsolutePath());
                 if (direct) join("");
@@ -193,6 +223,13 @@ final class NativeSession implements AutoCloseable {
                     publishSignaling(); return;
                 }
                 if (type == 6) { ui(() -> listener.clipboard(value)); return; }
+                if (type == 13) {
+                    if (connected && wallpaperRequested && !wallpaperReceived) {
+                        wallpaperReceived = true;
+                        wallpaperStore.saveWallpaper(wallpaperTarget, value);
+                    }
+                    return;
+                }
                 JSONObject event = new JSONObject(value);
                 if (type == 1) {
                     int status = event.getInt("status");
@@ -210,12 +247,14 @@ final class NativeSession implements AutoCloseable {
                     else if (!remote.isEmpty() && (status == 0 || status == 4)) ui(() -> listener.status(L10n.tr("正在连接信令服务器…")));
                 } else if (type == 2) {
                     int status = event.getInt("status");
+                    if (debugBuild) android.util.Log.i("CrossDeskVideo", "Session status=" + status);
                     if (status == 1) {
                         if (connected) return; // Repeated transport readiness is the same desktop session.
                         connected = true; main.removeCallbacks(timeout);
                         nReady(handle,resolutionStore.load(host,port,remote).toString().getBytes(StandardCharsets.UTF_8));
                         audio = new AudioPlayer();
                         nControl(handle, 2, 1);
+                        watchFirstFrame();
                         ui(() -> { listener.connected(); if(!closed){statisticsTick.run();fileTick.run();} });
                     } else if (status == 0 || status == 2) ui(() -> listener.status(L10n.tr("正在建立安全连接…")));
                     else if (status == 6) ui(() -> { listener.passwordRejected(); close(); });
@@ -231,7 +270,15 @@ final class NativeSession implements AutoCloseable {
                         return;
                     }
                     JSONObject info=event.optJSONObject("host_info");
-                    if(info!=null)supportsTextInput=info.optBoolean("supports_text_input",false);
+                    if(info!=null){
+                        supportsTextInput=info.optBoolean("supports_text_input",false);
+                        // Kept on the session, not only in the Activity: a host_info
+                        // that arrives before the session screen exists would
+                        // otherwise be lost and the capability never offered.
+                        supportsTouch=info.optBoolean("supports_touch",false);
+                        supportsWallpaper=info.optBoolean("supports_device_wallpaper",false);
+                        requestWallpaperIfReady();
+                    }
                     ui(() -> {
                         if(event.optInt("type",-1)==10){
                             privacyScreen.receive(event,android.os.SystemClock.elapsedRealtime());
@@ -260,6 +307,11 @@ final class NativeSession implements AutoCloseable {
                 }
             } catch (Exception error) {
                 if (type == 3) fail(L10n.tr("设备身份保存失败，请检查安全存储"));
+                if (type == 2) {
+                    if (debugBuild) android.util.Log.w("CrossDeskVideo",
+                            "Session setup failed: " + error.getClass().getSimpleName());
+                    fail(L10n.tr("连接失败"));
+                }
             }
         });
     }
@@ -296,8 +348,32 @@ final class NativeSession implements AutoCloseable {
             }catch(org.json.JSONException ignored){ }
         });
     }
-    void surface(Surface value) { execute(() -> { surface = value; if (handle != 0) nSurface(handle, value); }); }
+    void surface(Surface value) {
+        execute(() -> {
+            surface = value != null && value.isValid() ? value : null;
+            if (handle != 0) nSurface(handle, surface);
+            watchFirstFrame();
+        });
+    }
     void pointer(float x, float y, int flag, int wheel) { execute(() -> { if (connected) nPointer(handle, x, y, flag, wheel); }); }
+    /** Sends one batched multi-touch frame; only used by tablet touch mode. */
+    void touch(int seq, int phase, int count, int[] ids, float[] xs, float[] ys, float[] pressures) {
+        if (closed || count <= 0 && phase != RemoteTouchInput.PHASE_CANCEL) return;
+        execute(() -> { if (connected) nTouch(handle, seq, phase, count, ids, xs, ys, pressures); });
+    }
+    /** Last touch capability reported by the host; survives a late UI attach. */
+    boolean supportsTouch() { return supportsTouch; }
+    void requestWallpaper(RemotePreviewStore store, RemotePreviewStore.Capture target) {
+        execute(() -> {
+            wallpaperStore = store;
+            wallpaperTarget = target;
+            requestWallpaperIfReady();
+        });
+    }
+    private void requestWallpaperIfReady() {
+        if (connected && supportsWallpaper && !wallpaperRequested && wallpaperStore != null &&
+                wallpaperStore.current(wallpaperTarget)) wallpaperRequested = nRequestWallpaper(handle);
+    }
     void key(int code, boolean down) { execute(() -> { if (connected) nKey(handle, code, down); }); }
     void chord(int code,int[] modifiers) {
         if(closed||!connected)return;
@@ -328,7 +404,14 @@ final class NativeSession implements AutoCloseable {
     void control(int type, int value) {
         AudioPlayer player = audio;
         if (type == 2 && player != null) player.setEnabled(value != 0);
-        execute(() -> { if (connected){nControl(handle, type, value);if(type==4)networkStatistics.resetVideo();} });
+        execute(() -> {
+            if (!connected) return;
+            nControl(handle, type, value);
+            if (type == 4) {
+                networkStatistics.resetVideo();
+                watchFirstFrame();
+            }
+        });
     }
     void lockPrivacy() { sendPrivacy(true); }
     void togglePrivacy() { sendPrivacy(false); }
@@ -372,6 +455,7 @@ final class NativeSession implements AutoCloseable {
     @Override public void close() {
         if (closed) return;
         closed = true; main.removeCallbacks(timeout);main.removeCallbacks(statisticsTick);main.removeCallbacks(fileTick);
+        main.removeCallbacks(firstFrameTick);
         RTC.execute(() -> {
             main.removeCallbacks(timeout);
             if (audio != null) { audio.close(); audio = null; }
@@ -384,17 +468,20 @@ final class NativeSession implements AutoCloseable {
     static native boolean nValidAppVersion(String version);
     static native boolean nHasAppUpdate(String version, byte[] releaseJson);
     static native String nCheckMobileUpdate(String version, byte[] releaseJson);
-    private static native long nCreate(NativeSession owner, String host, int port, String identity, String logs, String roots, String trustKey, boolean controllerOnly);
+    private static native long nCreate(NativeSession owner, String host, int port, String identity, String logs, String roots, String trustKey, boolean controllerOnly, boolean debugBuild);
     private static native String nGenerateTrustKey();
     private static native String nTrustInfo(String seed, String deviceId);
     static native String directEndpoint(String input);
     private static native boolean nConnect(long handle, String identity, String remote, String password);
     private static native void nReady(long handle,byte[] displayResolutions);
     private static native void nPointer(long handle, float x, float y, int flag, int wheel);
+    private static native void nTouch(long handle, int seq, int phase, int count,
+                                      int[] ids, float[] xs, float[] ys, float[] pressures);
     private static native void nKey(long handle, int code, boolean down);
     private static native void nText(long handle,byte[] text);
     private static native void nControl(long handle, int type, int value);
     private static native boolean nDisplayResolution(long handle,int displayId,String displayKey,int width,int height,long requestId);
+    private static native boolean nRequestWallpaper(long handle);
     private static native boolean nVideoSettings(long handle,int quality,int frameRate,int preference,long requestId);
     private static native boolean nAnnouncementRequest(long handle,byte[] data);
     private static native boolean nPresenceRequest(long handle,byte[] data);
@@ -405,5 +492,6 @@ final class NativeSession implements AutoCloseable {
     private static native boolean nSendFile(long handle,String path,byte[] name);
     private static native boolean nPumpFiles(long handle);
     private static native void nSurface(long handle, Surface surface);
+    private static native boolean nRecoverFirstFrame(long handle, boolean request);
     private static native void nDestroy(long handle);
 }

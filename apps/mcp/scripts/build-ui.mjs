@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-// Unmodified apps/desktop/resources/linux/crossdesk_128x128.png.
+// Generated alongside the desktop PNG by scripts/generate_client_icons.py.
 // Keep a local copy so the npm source package rebuilds without desktop assets.
 const logo = "data:image/png;base64," +
   (await readFile(resolve(root, "ui/assets/crossdesk.png"))).toString("base64");

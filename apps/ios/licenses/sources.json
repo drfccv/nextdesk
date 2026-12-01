@@ -51,15 +51,18 @@
     },
     {
       "id": "crossdesk",
-      "name": "CrossDesk",
+      "name": "NextDesk",
       "version": "application source",
       "license": "GPL-3.0-only",
       "source": {
         "kind": "repository",
-        "url": "https://github.com/kunkundi/crossdesk",
+        "url": null,
         "revision": null
       },
       "documents": [
+        {
+          "path": "NEXTDESK-NOTICE.txt"
+        },
         {
           "path": "LICENSE"
         },

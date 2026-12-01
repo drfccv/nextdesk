@@ -9,6 +9,8 @@
 
 #include <Windows.h>
 
+#include <functional>
+
 namespace crossdesk {
 
 // Opt in only on the remote input worker. UI/hook callers keep using the
@@ -33,6 +35,15 @@ UINT SendInputOnUserDesktop(const INPUT& input);
 // Synchronously injects one ordered batch. The caller owns the buffer until
 // this function returns, including while the worker is using it.
 UINT SendInputOnUserDesktop(INPUT* inputs, UINT count);
+
+// Runs an arbitrary injection callable with the same desktop binding policy as
+// SendInputOnUserDesktop: directly on an opted-in worker, otherwise on the
+// fallback worker, always attached to the interactive "Default" desktop of this
+// session. |inject| returns the number of injected units (contacts, packets);
+// zero means failure and GetLastError() is read immediately after it returns.
+// Needed because InjectTouchInput takes POINTER_TOUCH_INFO rather than INPUT and
+// cannot be routed through SendInput.
+UINT RunInjectionOnUserDesktop(const std::function<UINT()>& inject);
 
 }  // namespace crossdesk
 

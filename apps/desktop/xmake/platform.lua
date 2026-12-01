@@ -51,8 +51,13 @@ function setup_platform_settings()
         -- keep using the system runtime, including its separate GType registry.
         -- Partial ELF interposition otherwise registers GCancellable twice and
         -- leaves ICE stream initialization stuck in g_once_init_enter().
-        add_ldflags("-Wl,--exclude-libs,libgio-2.0.a:libgobject-2.0.a:libgthread-2.0.a:libgmodule-2.0.a:libglib-2.0.a:libffi.a",
+        add_ldflags("-Wl,--exclude-libs,libgio-2.0.a:libgobject-2.0.a:libgthread-2.0.a:libgmodule-2.0.a:libglib-2.0.a:libffi.a:libpcre2-8.a",
             {force = true})
+        -- AT-SPI's pkg-config dependencies also name GLib. Keep Xmake's
+        -- deduplicated GLib after its static consumers and before PCRE2.
+        add_linkorders("nice", "gupnp-igd-1.6", "gupnp-1.6", "gssdp-1.6",
+            "soup-3.0", "gio-2.0", "gobject-2.0", "gthread-2.0", "gmodule-2.0",
+            "glib-2.0", "ffi", "pcre2-8")
         add_requires("pkgconfig::atspi-2", {alias = "atspi", system = true, optional = true})
         add_links("pulse-simple", "pulse")
         add_requires("libyuv")

@@ -26,7 +26,7 @@ class Thumbnail {
   };
   static std::string LanRecordId(const std::string& device_id);
   struct RecentConnection {
-    std::filesystem::path image_path;
+    std::filesystem::path image_path, wallpaper_path;
     std::string remote_id;
     std::string remote_host_name;
     std::string password;
@@ -50,6 +50,10 @@ class Thumbnail {
                       const std::string& host_name, const std::string& password,
                       HostPlatform platform = HostPlatform::Unknown,
                       const LanTarget* lan = nullptr);
+
+  static constexpr int kMaxWallpaperBytes = 32 * 1024;
+  static std::string LocalWallpaperPreview();
+  bool SaveWallpaper(const std::string& record_id, const std::string& jpeg);
 
   int LoadThumbnail(
       std::vector<std::pair<std::string, Thumbnail::RecentConnection>>&

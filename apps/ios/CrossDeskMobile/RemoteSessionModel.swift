@@ -1,6 +1,8 @@
 import AVFoundation
 import CoreImage
 import CoreVideo
+import CryptoKit
+import ImageIO
 import Foundation
 import Security
 import UIKit
@@ -151,7 +153,27 @@ private enum RecentConnectionStore {
         }
     }
 
+    private static func wallpaperFileName(for remoteID: String) -> String {
+        let digest = SHA256.hash(data: Data(remoteID.utf8)).map { String(format: "%02x", $0) }.joined()
+        return "\(digest).wallpaper.jpg"
+    }
+
+    static func saveWallpaper(_ jpeg: Data, remoteID: String, completion: @escaping (String?) -> Void) {
+        thumbnails.save(fileName: wallpaperFileName(for: remoteID), makeData: {
+            guard jpeg.count >= 4, jpeg.count <= 32 * 1024,
+                  jpeg.starts(with: [0xFF, 0xD8]), jpeg.suffix(2).elementsEqual([0xFF, 0xD9]),
+                  let source = CGImageSourceCreateWithData(jpeg as CFData, nil),
+                  let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any],
+                  let width = properties[kCGImagePropertyPixelWidth as String] as? Int,
+                  let height = properties[kCGImagePropertyPixelHeight as String] as? Int,
+                  (1...960).contains(width), (1...960).contains(height),
+                  CGImageSourceCreateImageAtIndex(source, 0, nil) != nil else { return nil }
+            return jpeg
+        }) { name in DispatchQueue.main.async { completion(name) } }
+    }
+
     static func removeThumbnail(for connection: RecentConnection) {
+        thumbnails.remove(fileName: wallpaperFileName(for: connection.remoteID))
         // The first capture may still be queued, before its filename has been
         // attached to the recent connection. Delete that pending file too.
         let pendingFileName = thumbnailFileName(for: connection.remoteID)
@@ -392,6 +414,7 @@ final class RemoteSessionModel: NSObject, ObservableObject, CrossDeskRTCBridgeDe
     private lazy var audioPlayer = RemoteAudioPlayer()
     private var activeRemoteID = ""
     private var resolutionPreferenceKey = ""
+    private var videoPreferenceKey: String { "crossdesk.remoteVideo." + resolutionPreferenceKey }
     private var remoteAppVersion = ""
     private var remoteHostInfoReceived = false
     private var remoteVersionCheckAttempted = false
@@ -401,6 +424,10 @@ final class RemoteSessionModel: NSObject, ObservableObject, CrossDeskRTCBridgeDe
     private var pendingRememberPassword = false
     private var connectionRecorded = false
     private var shouldCaptureThumbnail = false
+    private var wallpaperEligible = false
+    private var wallpaperSupported = false
+    private var wallpaperRequested = false
+    private var wallpaperReceived = false
     private var activeDisplayName = ""
     private var remoteCursorSequence: UInt32?
     private var remoteServiceAvailable = false
@@ -540,9 +567,11 @@ final class RemoteSessionModel: NSObject, ObservableObject, CrossDeskRTCBridgeDe
 
     func clearConnectionThumbnails() {
         thumbnailGeneration = UUID()
+        wallpaperEligible = false
         shouldCaptureThumbnail = false
         for index in recentConnections.indices {
             recentConnections[index].thumbnailFileName = nil
+            recentConnections[index].wallpaperFileName = nil
         }
         RecentConnectionStore.save(recentConnections)
         thumbnailCleanupInProgress = true
@@ -633,10 +662,17 @@ final class RemoteSessionModel: NSObject, ObservableObject, CrossDeskRTCBridgeDe
         activeRemoteID = identifier
         resolutionPreferenceKey = RemoteDisplayResolutionStore.key(host: configuration.host,
             port: configuration.signalPort, remoteID: identifier)
+        if let data = UserDefaults.standard.data(forKey: videoPreferenceKey) {
+            videoSettings.restore(try? JSONDecoder().decode(RemoteVideoSettings.self, from: data))
+        }
         activeDisplayName = ""
         displaySizes = []
         connectionRecorded = false
         shouldCaptureThumbnail = savesConnectionThumbnails
+        wallpaperEligible = savesConnectionThumbnails && !thumbnailCleanupInProgress
+        wallpaperSupported = false
+        wallpaperRequested = false
+        wallpaperReceived = false
         isConnecting = true
         isConnected = false
         sessionVisible = false
@@ -830,8 +866,11 @@ final class RemoteSessionModel: NSObject, ObservableObject, CrossDeskRTCBridgeDe
     }
 
     func thumbnailImage(for connection: RecentConnection) -> UIImage? {
-        guard savesConnectionThumbnails,
-              let fileName = connection.thumbnailFileName else {
+        if savesConnectionThumbnails, let wallpaper = connection.wallpaperFileName,
+           let image = UIImage(contentsOfFile: RecentConnectionStore.thumbnailURL(fileName: wallpaper).path) {
+            return image
+        }
+        guard savesConnectionThumbnails, let fileName = connection.thumbnailFileName else {
             return nil
         }
         return UIImage(contentsOfFile: RecentConnectionStore.thumbnailURL(fileName: fileName).path)
@@ -996,7 +1035,8 @@ final class RemoteSessionModel: NSObject, ObservableObject, CrossDeskRTCBridgeDe
             thumbnailFileName: previous?.thumbnailFileName,
             platform: remoteHostInfoReceived ? remotePlatform : (previous?.platform ?? .unknown),
             alias: previous?.alias ?? "",
-            groups: previous?.groups ?? []
+            groups: previous?.groups ?? [],
+            wallpaperFileName: previous?.wallpaperFileName
         )
         recentConnections.removeAll { $0.remoteID == activeRemoteID }
         recentConnections.insert(connection, at: 0)
@@ -1058,11 +1098,12 @@ final class RemoteSessionModel: NSObject, ObservableObject, CrossDeskRTCBridgeDe
     func updateVideoSettings(quality: Int? = nil, frameRate: Int? = nil,
                              preference: Int? = nil) {
         guard hasNetworkConsent, canChangeVideoSettings else { return }
-        var settings = videoSettings.selection
+        let fields = (quality == nil ? 0 : 1) | (frameRate == nil ? 0 : 2) | (preference == nil ? 0 : 4)
+        var settings = fields == 0 ? videoSettings.initialRequest : videoSettings.selection
         if let quality { settings.quality = quality }
         if let frameRate { settings.frameRate = frameRate }
         if let preference { settings.preference = preference }
-        guard let requestID = videoSettings.begin(settings) else { return }
+        guard let requestID = videoSettings.begin(settings, fields: fields) else { return }
         videoSettingsTimeoutTask?.cancel()
         bridge.sendVideoSettings(quality: settings.quality,
                                  frameRate: settings.frameRate,
@@ -1094,10 +1135,37 @@ final class RemoteSessionModel: NSObject, ObservableObject, CrossDeskRTCBridgeDe
         }
     }
 
+    private func requestDeviceWallpaperIfNeeded() {
+        guard hasNetworkConsent, savesConnectionThumbnails, isConnected, connectionRecorded,
+              wallpaperEligible, wallpaperSupported, !wallpaperRequested else { return }
+        wallpaperRequested = true
+        bridge.requestDeviceWallpaper()
+    }
+
+    func rtcBridge(_ bridge: CrossDeskRTCBridge, didReceiveDeviceWallpaper jpeg: Data) {
+        guard hasNetworkConsent, isConnected, savesConnectionThumbnails, wallpaperEligible,
+              wallpaperRequested, !wallpaperReceived else { return }
+        wallpaperReceived = true
+        let generation = thumbnailGeneration
+        let identifier = activeRemoteID
+        RecentConnectionStore.saveWallpaper(jpeg, remoteID: identifier) { [weak self] fileName in
+            guard let self, let fileName, self.hasNetworkConsent, self.savesConnectionThumbnails,
+                  self.thumbnailGeneration == generation,
+                  let index = self.recentConnections.firstIndex(where: { $0.remoteID == identifier }) else { return }
+            self.recentConnections[index].wallpaperFileName = fileName
+            RecentConnectionStore.save(self.recentConnections)
+        }
+    }
+
     func rtcBridge(_ bridge: CrossDeskRTCBridge, didReceiveDisplayResolutions message: Data) {
         // Host information can arrive before the connection-state callback.
         // The bridge already rejects callbacks from previous sessions.
         guard hasNetworkConsent else { return }
+        if let payload = try? JSONSerialization.jsonObject(with: message) as? [String: Any],
+           let info = payload["host_info"] as? [String: Any] {
+            wallpaperSupported = info["supports_device_wallpaper"] as? Bool == true
+            requestDeviceWallpaperIfNeeded()
+        }
         if let confirmed = displayResolutions.receive(message) {
             RemoteDisplayResolutionStore.remember(confirmed, key: resolutionPreferenceKey)
         }
@@ -1131,10 +1199,11 @@ final class RemoteSessionModel: NSObject, ObservableObject, CrossDeskRTCBridgeDe
                    frameRate: Int, preference: Int,
                    requestID: UInt32, accepted: Bool) {
         guard hasNetworkConsent, isConnected else { return }
-        videoSettings.receive(RemoteVideoSettings(quality: quality,
-                                                  frameRate: frameRate,
-                                                  preference: preference),
-                              requestID: requestID, accepted: accepted)
+        if let confirmed = videoSettings.receive(RemoteVideoSettings(quality: quality,
+                    frameRate: frameRate, preference: preference), requestID: requestID, accepted: accepted),
+           let encoded = try? JSONEncoder().encode(confirmed) {
+            UserDefaults.standard.set(encoded, forKey: videoPreferenceKey)
+        }
         if !videoSettings.pending {
             videoSettingsTimeoutTask?.cancel()
             videoSettingsTimeoutTask = nil
@@ -1341,6 +1410,7 @@ final class RemoteSessionModel: NSObject, ObservableObject, CrossDeskRTCBridgeDe
             if videoSettings.requestID == 0 { updateVideoSettings() }
             checkRemoteVersionIfNeeded()
             recordSuccessfulConnectionIfNeeded()
+            requestDeviceWallpaperIfNeeded()
             audioPlayer.setEnabled(audioEnabled)
             bridge.setAudioEnabled(audioEnabled)
             AppOrientation.beginSession(autoLandscape: autoLandscape)
@@ -1474,10 +1544,11 @@ final class RemoteSessionModel: NSObject, ObservableObject, CrossDeskRTCBridgeDe
                    displayNames remoteDisplayNames: [String],
                    displaySizes remoteDisplaySizes: [NSValue],
                    supportsVideoSettings: Bool,
+                   videoFrameRates: [NSNumber],
                    supportsTextInput: Bool) {
         self.supportsTextInput = supportsTextInput
         let previouslySupported = videoSettings.supported
-        videoSettings.setSupported(supportsVideoSettings)
+        videoSettings.setSupported(supportsVideoSettings, frameRates: videoFrameRates.map(\.intValue))
         if !supportsVideoSettings {
             videoSettingsTimeoutTask?.cancel()
             videoSettingsTimeoutTask = nil

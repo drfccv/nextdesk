@@ -47,8 +47,9 @@ bool IsInstalledClient(HANDLE process) {
   DWORD capacity = ARRAYSIZE(client_path);
   if (!length || length >= ARRAYSIZE(service_path) ||
       !QueryFullProcessImageNameW(process, 0, client_path, &capacity)) return false;
-  const auto expected = std::filesystem::path(service_path).parent_path() / L"crossdesk.exe";
-  return _wcsicmp(expected.c_str(), client_path) == 0;
+  const auto directory = std::filesystem::path(service_path).parent_path();
+  return _wcsicmp((directory / L"NextDesk.exe").c_str(), client_path) == 0 ||
+         _wcsicmp((directory / L"CrossDesk.exe").c_str(), client_path) == 0;
 }
 
 bool VerifyOwner(HANDLE process, DWORD session) {

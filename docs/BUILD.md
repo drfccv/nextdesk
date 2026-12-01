@@ -20,8 +20,8 @@
 安装 Visual Studio 2022 的“使用 C++ 的桌面开发”工作负载、Windows SDK 和“适用于 Windows 的 C++ Clang 编译器”组件，并安装 Xmake。Windows x64 的 libyuv 使用 clang-cl 编译，以启用 SIMD 图像转换和缩放；主程序仍使用 MSVC。在开发者 PowerShell 中执行：
 
 ```powershell
-git clone --recurse-submodules https://github.com/kunkundi/crossdesk.git
-cd crossdesk
+git submodule update --init --recursive
+pwsh -File apps/desktop/scripts/windows/prepare_vdd.ps1
 xmake f -c -p windows -a x64 -m release --CROSSDESK_VERSION=1.4.3 --USE_CUDA=false -y
 xmake b -vy crossdesk
 xmake r crossdesk
@@ -35,15 +35,14 @@ xmake r crossdesk
 .\apps\desktop\scripts\windows\pkg_x64.ps1 1.4.3
 ```
 
-完整流程见 [Windows 脚本](../apps/desktop/scripts/windows/pkg_x64.ps1) 和 [CI 工作流](../.github/workflows/build.yml)。手动部署时需保留运行库、两个服务辅助程序以及 `usbmmidd_v2` 驱动文件夹（构建后由 xmake 复制到输出目录），见 [Windows 服务说明](../README_ZH.md#windows-service)。
+完整流程见 [Windows 脚本](../apps/desktop/scripts/windows/pkg_x64.ps1) 和 [CI 工作流](../.github/workflows/build.yml)。手动部署时需保留运行库、两个服务辅助程序以及 `vdd` 驱动文件夹（构建后由 xmake 复制到输出目录），见 [Windows 服务说明](../README_ZH.md#windows-service)。
 
 ## macOS
 
 安装 Xcode 及其命令行工具、Xmake，然后执行：
 
 ```bash
-git clone --recurse-submodules https://github.com/kunkundi/crossdesk.git
-cd crossdesk
+git submodule update --init --recursive
 xmake f -c -m release --target_minver=14.0 --CROSSDESK_VERSION=1.4.3 --USE_CUDA=false -y
 xmake b -vy crossdesk
 xmake r crossdesk
@@ -152,10 +151,6 @@ Ubuntu 20.04 默认的 GCC 9 缺少 Slint C++ API 所需的部分 C++20 标准�
 下载子模块并编译 Release 版本：
 
 ```bash
-git clone --recurse-submodules https://github.com/kunkundi/crossdesk.git
-cd crossdesk
-
-# 已经克隆过仓库时执行这一行
 git submodule update --init --recursive
 
 xmake f -c -m release --CROSSDESK_VERSION=1.4.3 --USE_CUDA=false --toolchain=gcc-10 -y
@@ -179,6 +174,8 @@ xmake f -c -m release --USE_WAYLAND=true --USE_DRM=true --USE_CUDA=false \
   --CROSSDESK_VERSION=1.4.3 --toolchain=gcc-10 -y
 xmake b -vy crossdesk
 ```
+
+如需构建 EIS 输入支持，可在提供该包的发行版上额外安装 `libei-dev`（Arch Linux 为 `libei`）；运行时会检测 `libei.so.1`，缺省不增加硬链接依赖。使用和验收见 [Linux Wayland 远控](WAYLAND_REMOTE_DESKTOP.md)。
 
 生成 Debian 安装包（必须在对应架构上先完成 Release 编译）：
 

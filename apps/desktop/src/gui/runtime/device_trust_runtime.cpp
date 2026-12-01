@@ -15,6 +15,7 @@ void GuiRuntime::InitializeTrustedDevices(const std::filesystem::path& directory
 }
 
 bool GuiRuntime::TrustedControllerAllowed(const std::string& id) {
+  if (!AllowIncomingControl()) return false;
 #ifdef _WIN32
   if (managed_host_frontend_ && id.rfind("lan/", 0) != 0) {
     std::lock_guard lock(local_host_state_mutex_);

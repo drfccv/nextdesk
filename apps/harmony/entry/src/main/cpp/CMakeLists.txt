@@ -4,7 +4,7 @@ set(CMAKE_CXX_STANDARD 17)
 get_filename_component(HARMONY_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../../.." ABSOLUTE)
 set(CORE_LIBRARY "${HARMONY_ROOT}/entry/libs/${OHOS_ARCH}/libcrossdesk_harmony_core.so")
 if(NOT EXISTS "${CORE_LIBRARY}")
-  message(FATAL_ERROR "Build MiniRTC first: python3 apps/harmony/scripts/build.py --mobile --native-only")
+  message(FATAL_ERROR "Missing mobile core for ${OHOS_ARCH}: python3 apps/harmony/scripts/build.py --mobile --native-only --abi ${OHOS_ARCH}")
 endif()
 add_library(crossdesk_core SHARED IMPORTED)
 set_target_properties(crossdesk_core PROPERTIES

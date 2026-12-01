@@ -7,25 +7,26 @@ import { RecentDevice } from '../mobile/MobileStore';
 import { AnnouncementItem } from '../mobile/AnnouncementInbox';
 import { AnnouncementSpan, announcementSpans } from '../mobile/AnnouncementText';
 import { util } from '@kit.ArkTS';
-import { KeyboardAvoidMode } from '@kit.ArkUI';
+import { display, KeyboardAvoidMode, window } from '@kit.ArkUI';
+import { pageTransitionDuration } from '../mobile/PageMotion';
+import { fileUri } from '@kit.CoreFileKit';
 
 interface LicenseDocument { title: string; asset: string; sha256?: string; }
 interface LicenseComponent { id: string; name: string; license: string; version: string; sourceURL: string; documents: LicenseDocument[]; }
 interface LicenseCatalog { components: LicenseComponent[]; }
-interface SourceMetadata { revision: string; miniRTCRevision: string; isModified: boolean; sourceURL: string; buildDocuments: LicenseDocument[]; }
+interface SourceMetadata { revision: string; miniRTCRevision: string; isModified: boolean; sourceURL: string; correspondingSourceURL: string; buildDocuments: LicenseDocument[]; }
 @Entry
 @Component
 struct Mobile {
-  @State private state: MobileState = new MobileState();
+  @State @Watch('onStateChange') private state: MobileState = new MobileState();
   @State private viewWidth: number = 400;
   @State private viewHeight: number = 720;
+  @State private pageDuration: number = 300;
   @State private idFocused: boolean = false;
   @State private serverExpanded: boolean = false;
-  @State private customServer: boolean = false;
   @State private previewToggle: boolean = false;
   @State private privacyText: string = '';
-  @State private editingServer: string = '';
-  @State private editingPort: string = '';
+  @State private editingEndpoint: string = '';
   @State private showPassword: boolean = false;
   @State private accepted: boolean = false;
   @State private recentId: string = '';
@@ -36,10 +37,39 @@ struct Mobile {
   @State private component: LicenseComponent | undefined = undefined;
   @State private source: SourceMetadata | undefined = undefined;
   private controller?: MobileController;
+  private mainWindow?: window.Window;
+  private immersive: boolean = false;
+  private readonly onDisplayChanged = (_id: number): void => this.updatePageDuration();
+
+  private updatePageDuration(): void {
+    try {
+      const id = this.mainWindow?.getWindowProperties().displayId;
+      const screen = id === undefined ? display.getDefaultDisplaySync() : display.getDisplayByIdSync(id);
+      this.pageDuration = pageTransitionDuration(screen.width, screen.height, screen.xDPI, screen.yDPI);
+    } catch { this.pageDuration = 300; }
+  }
+  /** Session view takes the whole display; the home shell keeps the system bars. */
+  private applyImmersive(enabled: boolean): void {
+    const win = this.mainWindow;
+    if (!win || this.immersive === enabled) return;
+    this.immersive = enabled;
+    win.setWindowLayoutFullScreen(enabled).catch(() => {});
+    win.setSpecificSystemBarEnabled('status', !enabled).catch(() => {});
+    win.setSpecificSystemBarEnabled('navigationIndicator', !enabled).catch(() => {});
+  }
+  private onStateChange(): void { this.applyImmersive(this.state.ready); }
   aboutToAppear(): void {
     // Keep the entire password/clipboard sheet above the software keyboard.
     this.getUIContext().setKeyboardAvoidMode(KeyboardAvoidMode.RESIZE);
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    this.updatePageDuration();
+    try { display.on('change', this.onDisplayChanged); } catch { /* Some devices do not report display changes. */ }
+    window.getLastWindow(context).then((win: window.Window) => {
+      this.mainWindow = win;
+      this.updatePageDuration();
+      this.applyImmersive(this.state.ready);
+      win.on('displayIdChange', this.onDisplayChanged);
+    }).catch(() => {});
     this.controller = new MobileController(context); this.state = this.controller.state;
     try {
       const decoder = util.TextDecoder.create('utf-8');
@@ -47,6 +77,10 @@ struct Mobile {
       this.licenses = (JSON.parse(decoder.decodeWithStream(context.resourceManager.getRawFileContentSync('ThirdPartyLicenses.json'))) as LicenseCatalog).components;
       this.source = JSON.parse(decoder.decodeWithStream(context.resourceManager.getRawFileContentSync('SourceMetadata.json'))) as SourceMetadata;
     } catch { /* The package verification rejects missing legal resources. */ }
+  }
+  aboutToDisappear(): void {
+    try { display.off('change', this.onDisplayChanged); } catch {}
+    try { this.mainWindow?.off('displayIdChange', this.onDisplayChanged); } catch {}
   }
   onBackPress(): boolean {
     if (this.state.modal === 'connecting') { this.controller?.end(''); return true; }
@@ -57,21 +91,19 @@ struct Mobile {
   }
   private navigate(page: string): void {
     if (page === 'settings') {
-      this.editingServer = this.state.server; this.editingPort = this.state.port;
-      this.customServer = this.state.server !== 'api.crossdesk.cn' || this.state.port !== '9099';
+      this.serverExpanded = false;
       this.previewToggle = this.state.previews;
     }
-    this.getUIContext().animateTo({ duration: 200, curve: Curve.EaseInOut }, () => this.controller?.navigate(page));
+    this.controller?.navigate(page);
   }
   private back(): void {
     const page = this.state.page;
-    if (page === 'settings' && this.customServer && this.serverExpanded && !this.saveServer()) return;
     this.navigate(page === 'document' ? this.state.documentBack : page === 'announcement' ? 'announcements' :
       page === 'component' ? 'licenses' : page === 'licenses' || page === 'source' ? 'about' : page === 'privacy' || page === 'about' ? 'settings' : 'home');
     if (this.state.page === 'home' && !this.state.consent) this.state.modal = 'consent';
   }
-  private title(): string {
-    switch (this.state.page) {
+  private title(page: string): string {
+    switch (page) {
       case 'settings': return tr("设置"); case 'privacy': return tr("隐私与授权");
       case 'about': return tr("关于 CrossDesk"); case 'licenses': return tr("开源组件"); case 'component': return this.component?.name ?? '';
       case 'source': return tr("源码与构建说明"); case 'announcements': return tr("通知公告"); case 'announcement': return tr("公告详情");
@@ -89,13 +121,21 @@ struct Mobile {
     return localized.split(/\n\s*\n/).map((paragraph: string) => paragraph.trim()).filter((paragraph: string) => !!paragraph && paragraph !== '---');
   }
   private openAnnouncement(item: AnnouncementItem): void { this.controller?.inbox.markRead(item); this.state.announcement = item; this.navigate('announcement'); }
-  private saveServer(): boolean {
-    this.controller?.saveSettings(this.editingServer, this.editingPort);
-    const saved = this.state.server === this.editingServer.trim() && this.state.port === this.editingPort;
-    if (saved) this.serverExpanded = false;
-    return saved;
+  private toggleServerEditor(): void {
+    if (!this.serverExpanded) this.editingEndpoint = this.controller?.serverEndpoint() ?? '';
+    this.serverExpanded = !this.serverExpanded;
+  }
+  private saveServer(): void {
+    if (this.controller?.saveSettings(this.editingEndpoint)) this.serverExpanded = false;
+  }
+  private openServerSettings(): void {
+    this.dismissModal();
+    this.navigate('settings');
+    this.editingEndpoint = this.controller?.serverEndpoint() ?? '';
+    this.serverExpanded = true;
   }
   private dismissModal(): void {
+    if (this.state.modal === 'serverSetup') this.controller?.dismissServerSetupHint();
     if (this.state.modal === 'privacyUnlock') this.controller?.dismissPrivacyUnlock();
     if (this.state.modal === 'password') { this.state.password = ''; this.showPassword = false; }
     this.previewToggle = this.state.previews; this.state.modal = '';
@@ -202,7 +242,13 @@ struct Mobile {
       Stack({ alignContent: Alignment.TopEnd }) {
         Text(device.platform === 'windows' ? 'Windows' : device.platform === 'macos' ? 'macOS' : device.platform === 'linux' ? 'Linux' : tr("远程电脑"))
           .fontSize(19).fontWeight(600).fontColor(Color.White).width('100%').height('100%').textAlign(TextAlign.Center)
-        if (this.state.previews && device.preview) { Image(`file://${device.preview}`).objectFit(ImageFit.Cover).width('100%').height('100%') }
+        if (this.state.consent && this.state.showDeviceWallpaper && device.wallpaper) {
+          Image(fileUri.getUriFromPath(device.wallpaper))
+            .alt(this.state.previews && device.preview ? fileUri.getUriFromPath(device.preview) : '')
+            .objectFit(ImageFit.Cover).width('100%').height('100%')
+        } else if (this.state.consent && this.state.previews && device.preview) {
+          Image(fileUri.getUriFromPath(device.preview)).objectFit(ImageFit.Cover).width('100%').height('100%')
+        }
         Button({ type: ButtonType.Normal }) {
           Row({ space: 2 }) {
             ForEach([0, 1, 2], () => {
@@ -259,7 +305,7 @@ struct Mobile {
             ForEach(this.visibleRecent(), (device: RecentDevice) => { GridCol() { this.RecentCard(device) } },
               (device: RecentDevice) => JSON.stringify(device) + this.controller?.presence.online(device.id, this.controller?.now() ?? 0))
           }.width('100%')
-        }.layoutWeight(1).width('100%').align(Alignment.Top).scrollBar(BarState.Off)
+        }.layoutWeight(1).width('100%').align(Alignment.Top).scrollBar(BarState.Off).edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
       }
     }.padding(16).width('100%').height('100%').backgroundColor(Color.White).borderRadius(18).border({ width: 0.5, color: MobileTheme.line })
   }
@@ -282,13 +328,7 @@ struct Mobile {
               .backgroundColor(MobileTheme.red).borderRadius(8).translate({ x: 5, y: -3 }).hitTestBehavior(HitTestMode.None)
           }
         }
-        Stack({ alignContent: Alignment.TopEnd }) {
-          MobileIconButton({ icon: 'settings', label: tr("设置"), action: () => this.navigate('settings') })
-          if (this.state.update) {
-            Text('!').fontSize(10).fontWeight(600).fontColor(Color.White).textAlign(TextAlign.Center).width(16).height(16)
-              .backgroundColor(MobileTheme.red).borderRadius(8).translate({ x: 5, y: -3 }).hitTestBehavior(HitTestMode.None)
-          }
-        }
+        MobileIconButton({ icon: 'settings', label: tr("设置"), action: () => this.navigate('settings') })
       }.padding({ left: 20, right: 20 }).height(56).width('100%').constraintSize({ maxWidth: 1200 })
       Scroll() {
         if (this.viewWidth >= 900) {
@@ -303,7 +343,7 @@ struct Mobile {
             Column() { this.Recent() }.layoutWeight(1).width('100%')
           }.width('100%').height(Math.max(440, this.viewHeight - 56)).padding({ left: 20, right: 20, top: 24, bottom: 12 })
         }
-      }.layoutWeight(1).width('100%').align(Alignment.Top).scrollBar(BarState.Off)
+      }.layoutWeight(1).width('100%').align(Alignment.Top).scrollBar(BarState.Off).edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
     }.width('100%').height('100%')
   }
   @Builder
@@ -341,25 +381,16 @@ struct Mobile {
       Text(tr("默认关闭。开启后，手机连接时进入并保持横屏；关闭时跟随设备方向。平板和多窗口不受影响。"))
         .fontSize(12).fontColor(MobileTheme.secondary).width('100%').padding({ left: 16, right: 16, top: 8, bottom: 12 })
       Column() {
-        this.SettingRow(tr("服务器"), this.customServer ? tr("自定义") : tr("默认"), () => this.serverExpanded = !this.serverExpanded)
+        this.SettingRow(tr("自定义服务器"), '', () => this.toggleServerEditor())
         if (this.serverExpanded) {
           this.Rule()
-          Row() {
-            Text(tr("使用自定义服务器")).fontSize(16).fontColor(MobileTheme.ink).layoutWeight(1)
-            Toggle({ type: ToggleType.Switch, isOn: this.customServer }).selectedColor(MobileTheme.green).onChange((value: boolean) => {
-              this.customServer = value;
-              if (!value) { this.editingServer = 'api.crossdesk.cn'; this.editingPort = '9099'; this.controller?.saveSettings(this.editingServer, this.editingPort); }
-            }).accessibilityText(tr("使用自定义服务器"))
-          }.padding({ left: 16, right: 16, top: 8, bottom: 8 }).width('100%')
-          if (this.customServer) {
-            Column({ space: 8 }) {
-              TextInput({ text: this.editingServer, placeholder: tr("服务器地址") }).fontSize(17).height(48).borderRadius(12)
-                .backgroundColor(MobileTheme.background).onChange((v: string) => this.editingServer = v)
-              TextInput({ text: this.editingPort, placeholder: tr("服务器端口") }).fontSize(17).height(48).borderRadius(12)
-                .backgroundColor(MobileTheme.background).type(InputType.Number).onChange((v: string) => this.editingPort = v)
-              this.Action(tr("完成"), () => { this.saveServer(); })
-            }.padding({ left: 12, right: 12, bottom: 12 }).width('100%')
-          }
+          Column({ space: 8 }) {
+            TextInput({ text: this.editingEndpoint, placeholder: 'api.crossdesk.cn:9099' }).fontSize(17).height(48).borderRadius(12)
+              .accessibilityText(tr("自定义服务器")).backgroundColor(MobileTheme.background)
+              .onChange((value: string) => this.editingEndpoint = value)
+              .onSubmit(() => this.saveServer())
+            this.Action(tr("完成"), () => this.saveServer())
+          }.padding({ left: 12, right: 12, top: 8, bottom: 12 }).width('100%')
         }
       }.width('100%').backgroundColor(Color.White).borderRadius(26).clip(true).border({ width: 0.5, color: MobileTheme.line }).margin({ top: 28 })
       Text(this.state.identity ? tr("本机 ID  {0}", [String(this.formatId(this.state.identity))]) : this.state.signalText).fontSize(12).fontColor(MobileTheme.secondary)
@@ -382,11 +413,17 @@ struct Mobile {
         this.Rule()
         this.PreviewRow()
         this.Rule()
+        Row({ space: 12 }) {
+          Text(tr("显示设备壁纸")).fontSize(16).fontColor(MobileTheme.ink).layoutWeight(1)
+          Toggle({ type: ToggleType.Switch, isOn: this.state.showDeviceWallpaper }).selectedColor(MobileTheme.green)
+            .onChange((value: boolean) => this.controller?.setDeviceWallpaper(value)).accessibilityText(tr("显示设备壁纸"))
+        }.constraintSize({ minHeight: 52 }).padding({ left: 16, right: 16, top: 8, bottom: 8 }).width('100%')
+        this.Rule()
         Button({ type: ButtonType.Normal }) { Text(tr("清除预览图")).fontSize(16).fontColor(MobileTheme.red).width('100%').textAlign(TextAlign.Start) }
           .height(48).width('100%').padding({ left: 16 }).backgroundColor(Color.White)
           .onClick(() => this.state.modal = 'clearPreviews')
       }.width('100%').backgroundColor(Color.White).borderRadius(26).clip(true).border({ width: 0.5, color: MobileTheme.line })
-      Column() { this.SettingRow(tr("关于"), this.state.update ? tr("新版本 ●") : '', () => this.navigate('about')) }
+      Column() { this.SettingRow(tr("关于"), '', () => this.navigate('about')) }
         .width('100%').backgroundColor(Color.White).borderRadius(26).clip(true).border({ width: 0.5, color: MobileTheme.line }).margin({ top: 28 })
     }.width('100%')
   }
@@ -406,12 +443,11 @@ struct Mobile {
   @Builder
   About() {
     Column() {
+      this.Footer(tr("NextDesk 基于 CrossDesk 二次开发，遵循 GPL-3.0-only，在适用法律允许的范围内不提供担保。"))
       Column() {
         this.ValueRow(tr("版本"), this.state.version)
-        if (this.state.update) { this.Rule(); this.SettingRow(tr("新版本可用"), `v${this.state.update}`, () => this.controller?.platform.openLink('https://crossdesk.cn')) }
-        if (this.state.updateStatus) { this.Footer(this.state.updateStatus) }
         this.Rule()
-        this.Action(tr("检查更新"), () => this.controller?.checkLocal(true))
+        this.SettingRow(tr("本项目地址"), 'GitHub', () => this.controller?.platform.openLink('https://github.com/drfccv/nextdesk'))
       }.width('100%').backgroundColor(Color.White).borderRadius(12).clip(true).border({ width: 0.5, color: MobileTheme.line })
       Column() {
         this.SettingRow(tr("软件许可"), 'GPL-3.0-only', () => this.controller?.document('LICENSE', tr("软件许可")))
@@ -419,6 +455,8 @@ struct Mobile {
         this.SettingRow(tr("开源软件权利说明"), '', () => this.controller?.document('OPEN_SOURCE_NOTICE.txt', tr("开源软件权利说明")))
         this.Rule()
         this.SettingRow(tr("开源组件"), '', () => this.navigate('licenses'))
+        this.Rule()
+        this.SettingRow('CrossDesk', 'GitHub', () => this.controller?.platform.openLink('https://github.com/kunkundi/crossdesk'))
         this.Rule()
         this.SettingRow(tr("源码与构建说明"), '', () => this.navigate('source'))
       }.backgroundColor(Color.White).borderRadius(12).clip(true).width('100%').border({ width: 0.5, color: MobileTheme.line }).margin({ top: 28 })
@@ -445,12 +483,12 @@ struct Mobile {
     }.width('100%')
   }
   @Builder
-  Content() {
-    if (this.state.page === 'settings') { this.Settings() }
-    else if (this.state.page === 'privacy') { this.Privacy() }
-    else if (this.state.page === 'about') { this.About() }
-    else if (this.state.page === 'announcements') { this.Announcements() }
-    else if (this.state.page === 'announcement') {
+  Content(page: string) {
+    if (page === 'settings') { this.Settings() }
+    else if (page === 'privacy') { this.Privacy() }
+    else if (page === 'about') { this.About() }
+    else if (page === 'announcements') { this.Announcements() }
+    else if (page === 'announcement') {
       Column({ space: 16 }) {
         Text(this.state.announcement?.title ?? '').fontSize(24).fontWeight(600).width('100%').copyOption(CopyOptions.LocalDevice)
         Text() {
@@ -462,7 +500,7 @@ struct Mobile {
         }.fontSize(16).lineHeight(25).width('100%').copyOption(CopyOptions.LocalDevice)
         this.Action(tr("删除公告"), () => this.state.modal = 'deleteAnnouncement', true)
       }.width('100%')
-    } else if (this.state.page === 'document') {
+    } else if (page === 'document') {
       if (this.state.documentTitle === tr("隐私政策")) { this.PolicyText(this.state.documentText) }
       else {
       Column({ space: 12 }) {
@@ -471,7 +509,7 @@ struct Mobile {
         })
       }.width('100%')
       }
-    } else if (this.state.page === 'licenses') {
+    } else if (page === 'licenses') {
       Column() {
         this.SectionTitle(tr("OpenFEC 告知"))
         Column() { this.Footer(tr("OpenFEC 提供前向纠错能力，遵循 CeCILL-C 1.0 许可。其许可规定了有限保证及责任限制，请阅读组件详情。")) }
@@ -492,14 +530,16 @@ struct Mobile {
         }.width('100%').backgroundColor(Color.White).borderRadius(12).clip(true).border({ width: 0.5, color: MobileTheme.line }).margin({ top: 28 })
         this.Footer(tr("各组件遵循所列开源许可证。许可与版权声明可离线查阅，查看源码需要网络连接。"))
       }.width('100%')
-    } else if (this.state.page === 'component') {
+    } else if (page === 'component') {
       Column() {
         Column() {
           this.ValueRow(tr("版本"), this.component?.version ?? '')
           this.Rule()
           this.ValueRow(tr("许可"), this.component?.license ?? '')
-          this.Rule()
-          this.SettingRow(tr("查看源码"), '', () => this.controller?.platform.openLink(this.component?.sourceURL ?? ''))
+          if (this.component?.sourceURL) {
+            this.Rule()
+            this.SettingRow(tr("查看源码"), '', () => this.controller?.platform.openLink(this.component?.sourceURL ?? ''))
+          }
         }.width('100%').backgroundColor(Color.White).borderRadius(12).clip(true).border({ width: 0.5, color: MobileTheme.line })
         this.SectionTitle(tr("许可与版权声明"))
         Column() {
@@ -509,16 +549,23 @@ struct Mobile {
           })
         }.width('100%').backgroundColor(Color.White).borderRadius(12).clip(true).border({ width: 0.5, color: MobileTheme.line })
       }.width('100%')
-    } else if (this.state.page === 'source') {
+    } else if (page === 'source') {
       Column() {
         this.SectionTitle(tr("本版本源码与构建说明"))
         Column() {
           this.ValueRow(tr("源码版本"), (this.source?.revision ?? '').substring(0, 12))
           this.Rule()
           this.ValueRow('MiniRTC', (this.source?.miniRTCRevision ?? '').substring(0, 12))
-          if (this.source?.isModified) { this.Rule(); this.Footer(tr("开发版本包含尚未发布的修改，以下链接为基础版本源码。")) }
           this.Rule()
-          this.SettingRow(tr("查看源码"), '', () => this.controller?.platform.openLink(this.source?.sourceURL ?? ''))
+          this.SettingRow(tr("开源软件权利说明"), '', () => this.controller?.document('OPEN_SOURCE_NOTICE.txt', tr("开源软件权利说明"), 'source'))
+          if (this.source?.correspondingSourceURL) {
+            this.Rule()
+            this.SettingRow(tr("查看源码"), '', () => this.controller?.platform.openLink(this.source?.correspondingSourceURL ?? ''))
+          } else if (this.source?.sourceURL) {
+            this.Rule()
+            if (this.source?.isModified) { this.Footer(tr("开发版本包含尚未发布的修改，以下链接为基础版本源码。")) }
+            this.SettingRow(tr("查看源码"), '', () => this.controller?.platform.openLink(this.source?.sourceURL ?? ''))
+          }
         }.width('100%').backgroundColor(Color.White).borderRadius(12).clip(true).border({ width: 0.5, color: MobileTheme.line })
         this.SectionTitle(tr("构建文档"))
         Column() {
@@ -565,14 +612,15 @@ struct Mobile {
         MobilePrimaryButton({ label: tr("连接"), available: this.state.password.length > 0, action: () => this.controller?.begin(this.state.password) })
       }.padding({ left: 22, right: 22, top: 10, bottom: 22 }).width('100%')
     }.width(this.viewWidth < 600 ? '100%' : Math.min(520, this.viewWidth - 48)).constraintSize({ maxHeight: this.viewHeight * 0.92 })
-      .backgroundColor(MobileTheme.background).borderRadius(24).scrollBar(BarState.Off)
+      .backgroundColor(MobileTheme.background).borderRadius(24).scrollBar(BarState.Off).edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
       .shadow({ radius: 28, color: '#18000000', offsetY: 8 })
   }
   @Builder
   PolicyText(body: string) {
     Column({ space: 14 }) {
       ForEach(this.policyParagraphs(body), (paragraph: string) => {
-        Text(paragraph.replace(/^#+\s*/, '').replace(/\*\*/g, '')).fontSize(paragraph.startsWith('更新日期：') ? 12 : 16)
+        Text(paragraph.replace(/^#+\s*/, '').replace(/\*\*/g, '').replace(/\[([^\]]+)\]\(mailto:[^)]+\)/g, '$1'))
+          .fontSize(paragraph.startsWith('更新日期：') ? 12 : 16)
           .fontWeight(paragraph.startsWith('#') ? 600 : 400).lineHeight(24)
           .fontColor(paragraph.startsWith('更新日期：') ? MobileTheme.secondary : MobileTheme.ink).width('100%').copyOption(CopyOptions.LocalDevice)
       })
@@ -588,7 +636,7 @@ struct Mobile {
           if (!this.state.privacyAvailable) { Text(tr("隐私政策无法读取，请重新安装应用")).fontSize(14).fontColor(MobileTheme.red) }
           this.PolicyText(this.privacyText)
         }.padding(20).width('100%')
-      }.layoutWeight(1).width('100%').align(Alignment.Top).scrollBar(BarState.Off)
+      }.layoutWeight(1).width('100%').align(Alignment.Top).scrollBar(BarState.Off).edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
       this.Rule()
       Column({ space: 12 }) {
         Row({ space: 8 }) {
@@ -598,14 +646,31 @@ struct Mobile {
         }.width('100%').constraintSize({ minHeight: 44 })
         MobilePrimaryButton({ label: tr("同意并继续"), available: this.accepted && this.state.privacyAvailable, action: () => this.controller?.consent() })
         Button(tr("暂不同意"), { type: ButtonType.Normal }).fontSize(16).fontColor(MobileTheme.secondary).height(44).width('100%')
-          .backgroundColor(Color.Transparent).onClick(() => this.dismissModal())
+          .backgroundColor(Color.Transparent).onClick(() => {
+            this.dismissModal();
+            this.controller?.showServerSetupHint();
+          })
       }.padding({ left: 20, right: 20, top: 12, bottom: 12 }).width('100%')
     }.width(this.viewWidth < 600 ? '100%' : Math.min(640, this.viewWidth - 48)).height(Math.min(760, this.viewHeight * 0.9))
       .backgroundColor(Color.White).borderRadius(20).clip(true)
   }
   @Builder
   DialogBody() {
-    if (this.state.modal === 'connecting') {
+    if (this.state.modal === 'serverSetup') {
+      Column({ space: 12 }) {
+        Text(tr("请先配置服务器")).fontSize(20).fontWeight(600).fontColor(MobileTheme.ink).textAlign(TextAlign.Center).width('100%')
+        Text(tr("使用设备 ID 连接前，请在设置中填写自定义服务器的地址和端口。"))
+          .fontSize(14).lineHeight(21).fontColor(MobileTheme.secondary).textAlign(TextAlign.Center).width('100%')
+      }.padding(24).width('100%')
+      this.Rule()
+      Row() {
+        Button(tr("稍后配置"), { type: ButtonType.Normal }).fontSize(16).fontColor(MobileTheme.secondary).height(50).layoutWeight(1)
+          .backgroundColor(Color.White).onClick(() => this.dismissModal())
+        Divider().vertical(true).height(50).strokeWidth(0.5).color(MobileTheme.line)
+        Button(tr("去配置"), { type: ButtonType.Normal }).fontSize(16).fontWeight(600).fontColor(MobileTheme.blue).height(50).layoutWeight(1)
+          .backgroundColor(Color.White).onClick(() => this.openServerSettings())
+      }.width('100%')
+    } else if (this.state.modal === 'connecting') {
       Column({ space: 14 }) {
         LoadingProgress().width(34).height(34).color(MobileTheme.blue)
         Text(tr("正在连接")).fontSize(20).fontWeight(600).fontColor(MobileTheme.ink)
@@ -698,10 +763,10 @@ struct Mobile {
       }.padding(20).width('100%')
     } else {
       Column({ space: 12 }) {
-        Text(this.state.modal === 'notice' ? tr("连接提示") : this.state.modal === 'upgrade' ? tr("升级提示") : this.state.modal === 'disconnect' ? tr("断开远程连接？") :
+        Text(this.state.modal === 'notice' ? tr("连接提示") : this.state.modal === 'disconnect' ? tr("断开远程连接？") :
           this.state.modal === 'revoke' ? tr("撤回联网授权？") : this.state.modal === 'previews' ? tr("保存远程画面预览？") : this.state.modal === 'clearPreviews' ? tr("清除预览图？") : this.state.modal === 'deleteAnnouncement' ? tr("删除公告？") : tr("删除记录？"))
           .fontSize(20).fontWeight(600).fontColor(MobileTheme.ink).textAlign(TextAlign.Center).width('100%')
-        Text(this.state.modal === 'notice' || this.state.modal === 'upgrade' ? this.state.notice : this.state.modal === 'disconnect' ? tr("断开后将返回首页。") :
+        Text(this.state.modal === 'notice' ? this.state.notice : this.state.modal === 'disconnect' ? tr("断开后将返回首页。") :
           this.state.modal === 'previews' ? tr("预览可能包含远程设备上的敏感内容。仅保存在本机，从下一次连接起生效，可随时关闭并清除。") :
           this.state.modal === 'clearPreviews' ? tr("将清除此设备保存的所有远程画面预览，保留连接记录和访问密码。") :
           this.state.modal === 'revoke' ? tr("将停止远程连接、关闭画面预览保存并清除已有预览。连接记录和密码会保留，重新连接前需再次授权。") :
@@ -709,7 +774,7 @@ struct Mobile {
           .fontSize(14).lineHeight(21).fontColor(MobileTheme.secondary).textAlign(TextAlign.Center).width('100%')
       }.padding(24).width('100%')
       this.Rule()
-      if (this.state.modal === 'notice' || this.state.modal === 'upgrade') { this.Action(tr("知道了"), () => this.dismissModal()) }
+      if (this.state.modal === 'notice') { this.Action(tr("知道了"), () => this.dismissModal()) }
       else {
         Row() {
           Button(tr("取消"), { type: ButtonType.Normal }).fontSize(16).fontColor(MobileTheme.blue).height(50).layoutWeight(1)
@@ -732,35 +797,48 @@ struct Mobile {
       else {
         Scroll() { Column() { this.DialogBody() }.width('100%') }
           .width(Math.min(this.state.modal === 'connecting' ? 292 : 420, this.viewWidth - 40)).constraintSize({ maxHeight: this.viewHeight * 0.9 })
-          .backgroundColor(Color.White).borderRadius(24).clip(true).scrollBar(BarState.Off).shadow({ radius: 28, color: '#18000000', offsetY: 8 })
+          .backgroundColor(Color.White).borderRadius(24).clip(true).scrollBar(BarState.Off).edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true }).shadow({ radius: 28, color: '#18000000', offsetY: 8 })
       }
-    }.width('100%').height('100%').transition(TransitionEffect.OPACITY.animation({ duration: 160 }))
+    }.width('100%').height('100%').transition(TransitionEffect.OPACITY.animation({ duration: this.pageDuration, curve: Curve.EaseInOut }))
+  }
+  @Builder
+  SecondaryPage(page: string) {
+    Column() {
+      Row({ space: 0 }) {
+        MobileIconButton({ icon: 'back', label: tr("返回"), iconExtent: 44, iconSize: 22, action: () => this.back() })
+        Text(this.title(page)).fontSize(17).fontWeight(600).fontColor(MobileTheme.ink).layoutWeight(1).textAlign(TextAlign.Center)
+          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        if (page === 'announcements') {
+          MobileIconButton({ icon: 'refresh', label: tr("刷新公告"), iconExtent: 44, iconSize: 22, action: () => this.controller?.inbox.refresh() })
+        } else { Blank().width(44) }
+      }.width('100%').constraintSize({ maxWidth: 720 }).height(56).padding({ left: 12, right: 12 })
+      if (page === 'announcements') {
+        Refresh({ refreshing: this.refreshing }) {
+          Scroll() { Column() { this.Content(page) }.width('100%').constraintSize({ maxWidth: 720 }).padding({ left: 20, right: 20, top: 16, bottom: 28 }) }
+            .width('100%').height('100%').align(Alignment.Top).scrollBar(BarState.Off)
+            // Keep the pull-to-refresh feedback at the top and add spring feedback at the bottom.
+            .nestedScroll({ scrollForward: NestedScrollMode.SELF_FIRST, scrollBackward: NestedScrollMode.SELF_FIRST })
+            .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true, effectEdge: EffectEdge.END })
+        }.layoutWeight(1).width('100%').onRefreshing(() => { this.controller?.inbox.refresh(); this.refreshing = false; })
+      } else {
+        Scroll() { Column() { this.Content(page) }.width('100%').constraintSize({ maxWidth: 720 }).padding({ left: 20, right: 20, top: 16, bottom: 28 }) }
+          .layoutWeight(1).width('100%').align(Alignment.Top).scrollBar(BarState.Off).edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
+      }
+    }.width('100%').height('100%').backgroundColor(MobileTheme.background)
+      .transition(TransitionEffect.OPACITY.animation({ duration: this.pageDuration, curve: Curve.EaseInOut }))
   }
   build() {
     Stack({ alignContent: Alignment.Center }) {
       if (this.state.page === 'session' && this.state.ready) {
-        MobileRemoteView({ state: this.state, controller: this.controller }).transition(TransitionEffect.OPACITY.animation({ duration: 200 }))
-      } else if (this.state.page === 'home') { this.Home() }
-      else {
-        Column() {
-          Row({ space: 0 }) {
-            MobileIconButton({ icon: 'back', label: tr("返回"), iconExtent: 44, iconSize: 22, action: () => this.back() })
-            Text(this.title()).fontSize(17).fontWeight(600).fontColor(MobileTheme.ink).layoutWeight(1).textAlign(TextAlign.Center)
-              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-            if (this.state.page === 'announcements') {
-              MobileIconButton({ icon: 'refresh', label: tr("刷新公告"), iconExtent: 44, iconSize: 22, action: () => this.controller?.inbox.refresh() })
-            } else { Blank().width(44) }
-          }.width('100%').constraintSize({ maxWidth: 720 }).height(56).padding({ left: 12, right: 12 })
-          if (this.state.page === 'announcements') {
-            Refresh({ refreshing: this.refreshing }) {
-              Scroll() { Column() { this.Content() }.width('100%').constraintSize({ maxWidth: 720 }).padding({ left: 20, right: 20, top: 16, bottom: 28 }) }
-                .width('100%').height('100%').align(Alignment.Top).scrollBar(BarState.Off)
-            }.layoutWeight(1).width('100%').onRefreshing(() => { this.controller?.inbox.refresh(); this.refreshing = false; })
-          } else {
-            Scroll() { Column() { this.Content() }.width('100%').constraintSize({ maxWidth: 720 }).padding({ left: 20, right: 20, top: 16, bottom: 28 }) }
-              .layoutWeight(1).width('100%').align(Alignment.Top).scrollBar(BarState.Off)
-          }
-        }.width('100%').height('100%').transition(TransitionEffect.asymmetric(TransitionEffect.move(TransitionEdge.END), TransitionEffect.move(TransitionEdge.END)).animation({ duration: 200 }))
+        MobileRemoteView({ state: this.state, controller: this.controller, pageDuration: this.pageDuration })
+          .transition(TransitionEffect.OPACITY.animation({ duration: this.pageDuration, curve: Curve.EaseInOut }))
+          .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
+      } else if (this.state.page === 'home') {
+        Column() { this.Home() }.width('100%').height('100%')
+          .transition(TransitionEffect.OPACITY.animation({ duration: this.pageDuration, curve: Curve.EaseInOut }))
+      } else {
+        // Key the secondary screen so navigation replaces the old page and resets its scroll position.
+        ForEach([this.state.page], (page: string) => { this.SecondaryPage(page) }, (page: string) => page)
       }
       if (this.state.modal) { this.Modal() }
     }.width('100%').height('100%').backgroundColor(MobileTheme.background)

@@ -37,6 +37,7 @@ export global StreamStrings {
     in-out property <string> video-quality: "Video quality";
     in-out property <string> frame-rate: "Capture frame rate";
     in-out property <string> adaptation-policy: "Video preference";
+    in-out property <string> bitrate: "Bitrate";
     in-out property <string> quality-low: "Low";
     in-out property <string> quality-medium: "Medium";
     in-out property <string> quality-high: "High";
@@ -368,7 +369,7 @@ component VideoSettingRow inherits StreamSettingRow {
 }
 
 export component StreamWindow inherits Window {
-    in property <string> session-title: "CrossDesk";
+    in property <string> session-title: "NextDesk";
     title: root.session-title;
     icon: @image-url("../../../resources/linux/crossdesk_256x256.png");
     preferred-width: 1280px;
@@ -424,9 +425,12 @@ export component StreamWindow inherits Window {
     in property <bool> video-settings-enabled: false;
     in property <string> video-settings-feedback: "";
     in-out property <int> video-quality-index: 2;
+    in-out property <int> bitrate-index: 0;
+    in-out property <[string]> bitrate-options: ["Auto", "6 Mbps", "10 Mbps", "16 Mbps", "24 Mbps", "40 Mbps"];
     in-out property <int> frame-rate-index: 1;
+    in property <[string]> frame-rate-options: ["30 fps", "60 fps"];
     in-out property <int> adaptation-policy-index: 1;
-    callback change-video-settings(int, int, int);
+    callback change-video-settings(int, int, int, int);
     in-out property <float> mouse-sensitivity-percent: 100;
     in-out property <float> wheel-sensitivity-percent: 100;
     in property <string> sensitivity-error;
@@ -1867,18 +1871,24 @@ export component StreamWindow inherits Window {
                             label: StreamStrings.video-quality;
                             options: [StreamStrings.quality-low, StreamStrings.quality-medium, StreamStrings.quality-high];
                             selected: root.video-quality-index; enabled: root.video-settings-enabled;
-                            choose(index) => { root.change-video-settings(index, root.frame-rate-index, root.adaptation-policy-index); }
+                            choose(index) => { root.change-video-settings(index, root.frame-rate-index, root.adaptation-policy-index, root.bitrate-index); }
                         }
                         VideoSettingRow {
-                            label: StreamStrings.frame-rate; options: ["30 fps", "60 fps"];
+                            label: StreamStrings.frame-rate; options: root.frame-rate-options;
                             selected: root.frame-rate-index; enabled: root.video-settings-enabled;
-                            choose(index) => { root.change-video-settings(root.video-quality-index, index, root.adaptation-policy-index); }
+                            choose(index) => { root.change-video-settings(root.video-quality-index, index, root.adaptation-policy-index, root.bitrate-index); }
+                        }
+                        VideoSettingRow {
+                            label: StreamStrings.bitrate;
+                            options: root.bitrate-options;
+                            selected: root.bitrate-index; enabled: root.video-settings-enabled;
+                            choose(index) => { root.change-video-settings(root.video-quality-index, root.frame-rate-index, root.adaptation-policy-index, index); }
                         }
                         VideoSettingRow {
                             label: StreamStrings.adaptation-policy;
                             options: [StreamStrings.priority-frame-rate, StreamStrings.priority-quality, StreamStrings.priority-balanced];
                             selected: root.adaptation-policy-index; enabled: root.video-settings-enabled;
-                            choose(index) => { root.change-video-settings(root.video-quality-index, root.frame-rate-index, index); }
+                            choose(index) => { root.change-video-settings(root.video-quality-index, root.frame-rate-index, index, root.bitrate-index); }
                         }
                         if !root.video-settings-enabled || root.video-settings-feedback != "": Text {
                             text: root.video-settings-enabled ? root.video-settings-feedback : StreamStrings.video-settings-unavailable; wrap: word-wrap;

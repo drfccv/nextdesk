@@ -93,6 +93,8 @@ void ResetHostInfo(HostInfo& info) {
   info.right = nullptr;
   info.bottom = nullptr;
   info.supports_privacy_screen = false;
+  info.supports_touch = false;
+  info.supports_device_wallpaper = false;
   info.supports_video_settings = false;
   info.supports_video_codec_status = false;
   info.supports_text_input = false;
@@ -229,6 +231,31 @@ std::string RemoteAction::ToJson(const RemoteAction& action) {
           action.text.find('\0') != std::string::npos) return {};
       object["text"] = action.text;
       break;
+    case ControlType::touch: {
+      const int phase = static_cast<int>(action.t.phase);
+      if (phase < static_cast<int>(TouchPhase::undefined) ||
+          phase > static_cast<int>(TouchPhase::cancel)) return {};
+      json points = json::array();
+      const std::size_t point_count =
+          std::min(action.t.point_count, kMaxTouchPoints);
+      for (std::size_t index = 0; index < point_count; ++index) {
+        const TouchPoint& point = action.t.points[index];
+        if (!std::isfinite(point.x) || !std::isfinite(point.y) ||
+            !std::isfinite(point.radius_x) || !std::isfinite(point.radius_y) ||
+            !std::isfinite(point.angle) || !std::isfinite(point.pressure)) {
+          return {};
+        }
+        points.push_back({{"id", point.id},
+                          {"x", point.x},
+                          {"y", point.y},
+                          {"radius_x", point.radius_x},
+                          {"radius_y", point.radius_y},
+                          {"angle", point.angle},
+                          {"pressure", point.pressure}});
+      }
+      object["touch"] = {{"seq", action.t.seq}, {"phase", phase}, {"points", points}};
+      break;
+    }
     case ControlType::keyboard:
       object["keyboard"] = {{"key_value", action.k.key_value},
                             {"scan_code", action.k.scan_code},
@@ -288,6 +315,7 @@ std::string RemoteAction::ToJson(const RemoteAction& action) {
       object["video_settings"] = {{"quality", action.vs.quality},
                                   {"frame_rate", action.vs.frame_rate},
                                   {"preference", action.vs.preference},
+                                  {"bitrate_mbps", action.vs.bitrate_mbps},
                                   {"request_id", action.vs.request_id},
                                   {"accepted", action.vs.accepted}};
       break;
@@ -337,6 +365,8 @@ std::string RemoteAction::ToJson(const RemoteAction& action) {
           {"display_num", action.i.display_num},
           {"displays", displays},
           {"supports_privacy_screen", action.i.supports_privacy_screen},
+          {"supports_touch", action.i.supports_touch},
+          {"supports_device_wallpaper", action.i.supports_device_wallpaper},
           {"supports_video_settings", action.i.supports_video_settings},
           {"supports_video_codec_status", action.i.supports_video_codec_status},
           {"supports_text_input", action.i.supports_text_input},
@@ -347,6 +377,8 @@ std::string RemoteAction::ToJson(const RemoteAction& action) {
           {"supports_file_browser", action.i.supports_file_browser},
           {"supports_file_clipboard", action.i.supports_file_clipboard},
           {"file_clipboard_version", action.i.file_clipboard_version}};
+      if (!action.video_frame_rates.empty())
+        object["host_info"]["video_frame_rates"] = action.video_frame_rates;
       if (!action.display_resolutions.empty())
         object["host_info"]["display_resolutions"] =
             DisplayResolutionsJson(action.display_resolutions);
@@ -369,6 +401,7 @@ bool RemoteAction::FromJson(const std::string& json_string,
     const json object = json::parse(json_string);
     output.display_resolutions.clear();
     output.preferred_display_resolutions.clear();
+    output.video_frame_rates.clear();
     output.type = static_cast<ControlType>(object.at("type").get<int>());
     switch (output.type) {
       case ControlType::display_resolution:
@@ -395,6 +428,40 @@ bool RemoteAction::FromJson(const std::string& json_string,
         output.m.flag = static_cast<MouseFlag>(
             object.at("mouse").at("flag").get<int>());
         break;
+      case ControlType::touch: {
+        const auto& touch_object = object.at("touch");
+        const int phase = touch_object.at("phase").get<int>();
+        if (phase < static_cast<int>(TouchPhase::undefined) ||
+            phase > static_cast<int>(TouchPhase::cancel)) return false;
+        output.t.phase = static_cast<TouchPhase>(phase);
+        output.t.seq = touch_object.value("seq", 0u);
+        output.t.point_count = 0;
+        const auto points = touch_object.value("points", json::array());
+        if (!points.is_array()) break;
+        const std::size_t count = std::min(points.size(), kMaxTouchPoints);
+        for (std::size_t index = 0; index < count; ++index) {
+          TouchPoint& point = output.t.points[index];
+          point.id = points[index].value("id", 0u);
+          point.x = points[index].at("x").get<float>();
+          point.y = points[index].at("y").get<float>();
+          point.radius_x = points[index].value("radius_x", 0.0f);
+          point.radius_y = points[index].value("radius_y", 0.0f);
+          point.angle = points[index].value("angle", 0.0f);
+          point.pressure = points[index].value("pressure", 1.0f);
+          if (!std::isfinite(point.x) || !std::isfinite(point.y) ||
+              !std::isfinite(point.radius_x) || !std::isfinite(point.radius_y) ||
+              !std::isfinite(point.angle) || !std::isfinite(point.pressure)) {
+            return false;
+          }
+          point.x = std::clamp(point.x, 0.0f, 1.0f);
+          point.y = std::clamp(point.y, 0.0f, 1.0f);
+          point.radius_x = std::clamp(point.radius_x, 0.0f, 1.0f);
+          point.radius_y = std::clamp(point.radius_y, 0.0f, 1.0f);
+          point.pressure = std::clamp(point.pressure, 0.0f, 1.0f);
+        }
+        output.t.point_count = count;
+        break;
+      }
       case ControlType::text_input:
         output.text = object.at("text").get<std::string>();
         if (output.text.empty() || output.text.size() > kMaxTextInputBytes ||
@@ -489,14 +556,17 @@ bool RemoteAction::FromJson(const std::string& json_string,
       case ControlType::video_settings:
       case ControlType::video_settings_status: {
         const auto& settings = object.at("video_settings");
-        for (const auto* field : {"quality", "frame_rate", "preference"}) {
-          if (!settings.at(field).is_number_integer()) return false;
-          const auto value = settings.at(field).get<int64_t>();
-          if (value < 0 || value > 60) return false;
-        }
-        output.vs = {settings.at("quality").get<int>(),
-                     settings.at("frame_rate").get<int>(),
-                     settings.at("preference").get<int>()};
+        int64_t quality = 0, frame_rate = 0, preference = 0, bitrate_mbps = 0;
+        if (!ReadInteger(settings, "quality", 0, 2, quality) ||
+            !ReadInteger(settings, "frame_rate", 1, kVideoFrameRates.back(), frame_rate) ||
+            !ReadInteger(settings, "preference", 0, 2, preference)) return false;
+        // Older peers do not send the field; absent means the automatic rate.
+        if (settings.contains("bitrate_mbps") &&
+            !ReadInteger(settings, "bitrate_mbps", 0, kMaxVideoBitrateMbps,
+                         bitrate_mbps)) return false;
+        output.vs = {static_cast<int>(quality), static_cast<int>(frame_rate),
+                     static_cast<int>(preference),
+                     static_cast<int>(bitrate_mbps)};
         if (!ValidVideoSettings(output.vs)) return false;
         const auto& request_id = settings.at("request_id");
         if (!request_id.is_number_integer() || request_id.get<int64_t>() < 0 ||
@@ -592,8 +662,26 @@ bool RemoteAction::FromJson(const std::string& json_string,
             privacy_support->is_boolean() && privacy_support->get<bool>();
         output.i.supports_text_input =
             host_info_object.value("supports_text_input", false);
+        output.i.supports_touch =
+            host_info_object.value("supports_touch", false);
+        output.i.supports_device_wallpaper =
+            host_info_object.value("supports_device_wallpaper", nlohmann::json{}) == true;
         output.i.supports_video_settings =
             host_info_object.value("supports_video_settings", false);
+        if (output.i.supports_video_settings) {
+          const auto rates = host_info_object.find("video_frame_rates");
+          if (rates != host_info_object.end() && rates->is_array()) {
+            for (const int rate : kVideoFrameRates) {
+              if (std::any_of(rates->begin(), rates->end(), [rate](const json& value) {
+                    return value.is_number_integer() && value == rate;
+                  })) {
+                output.video_frame_rates.push_back(rate);
+              }
+            }
+          }
+          if (output.video_frame_rates.empty())
+            output.video_frame_rates = {30, 60};
+        }
         output.i.supports_video_codec_status =
             host_info_object.value("supports_video_codec_status", false);
         output.i.supports_deskhub_preview =

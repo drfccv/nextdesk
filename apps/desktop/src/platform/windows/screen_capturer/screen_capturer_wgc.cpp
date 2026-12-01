@@ -11,6 +11,7 @@
 #include "captured_cursor_state.h"
 #include "display_label.h"
 #include "libyuv.h"
+#include "monitor_friendly_name.h"
 #include "rd_log.h"
 
 namespace crossdesk {
@@ -49,6 +50,14 @@ HMONITOR GetPrimaryMonitor() {
 
   gs_display_list.clear();
   ::EnumDisplayMonitors(NULL, NULL, EnumMonitorProc, (LPARAM)&hmonitor);
+
+  // DISPLAYn is what the backend labels streams with; the selector shows the
+  // panel's own name when it reports one.
+  const auto friendly_names = QueryMonitorFriendlyNames();
+  for (auto& display : gs_display_list) {
+    const auto friendly = friendly_names.find(display.name);
+    if (friendly != friendly_names.end()) display.friendly_name = friendly->second;
+  }
 
   return hmonitor;
 }

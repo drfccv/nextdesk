@@ -937,7 +937,7 @@ void ScreenCapturerWayland::HandlePipeWireBuffer() {
 
   auto requeue = [&]() { pipewire->stream_queue_buffer(pw_stream_, buffer); };
 
-  if (paused_) {
+  if (!running_ || paused_) {
     requeue();
     return;
   }
@@ -1064,6 +1064,7 @@ void ScreenCapturerWayland::UpdateDisplayGeometry(int width, int height) {
   void* stream_handle =
       reinterpret_cast<void*>(static_cast<uintptr_t>(pipewire_node_id_));
 
+  std::lock_guard lock(displays_mutex_);
   if (display_info_list_.empty()) {
     display_info_list_.push_back(
         DisplayInfo(stream_handle, display_name_, true, 0, 0, width, height));

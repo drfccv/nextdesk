@@ -81,6 +81,7 @@ struct PeerState {
   std::string audio_label_ = "audio";
   std::string data_label_ = kDataStream;
   std::string mouse_label_ = kMouseStream;
+  std::string touch_label_ = kTouchStream;
   std::string keyboard_label_ = kKeyboardStream;
   std::string info_label_ = "info";
   std::string control_data_label_ = kControlStream;

@@ -167,7 +167,7 @@ void ControllerSession::Connect(SessionOptions options, std::string device,
   }
   MiniRtcAddAudioStream(peer_, kAudioStream);
   MiniRtcAddDataStream(peer_, kDataStream, false);
-  for (auto stream : {kMouseStream, kKeyboardStream, kControlStream})
+  for (auto stream : {kMouseStream, kTouchStream, kKeyboardStream, kControlStream})
     MiniRtcAddDataStream(peer_, stream, true);
   MiniRtcAddDataStream(peer_, web_clipboard::kStream, true);
   MiniRtcAddDataStream(peer_, kFileStream, true);
@@ -499,6 +499,20 @@ bool ControllerSession::Pointer(float x, float y, int flag, int wheel) {
   if (sent && flag >= 2 && flag <= 6 && !(flag & 1))
     buttons_.erase(flag - 1);
   return sent;
+}
+bool ControllerSession::Touch(uint32_t seq, TouchPhase phase,
+                              const std::vector<TouchPoint> &points) {
+  if (!control_ || !Connected()) return false;
+  if (phase < TouchPhase::undefined || phase > TouchPhase::cancel) return false;
+  RemoteAction action{};
+  action.type = touch;
+  action.t.seq = seq;
+  action.t.phase = phase;
+  const std::size_t count = std::min(points.size(), kMaxTouchPoints);
+  action.t.point_count = count;
+  for (std::size_t index = 0; index < count; ++index)
+    action.t.points[index] = points[index];
+  return SendInput(kTouchStream, action);
 }
 bool ControllerSession::Text(const std::string &text) {
   if (!control_ || !Connected() || !text_supported_ || text.empty() ||

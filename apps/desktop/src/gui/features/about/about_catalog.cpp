@@ -124,8 +124,10 @@ void Populate(const slint::ComponentHandle<ui::MainWindow>& window) {
   }
   const auto& catalog = Catalog();
   window->set_about_revision(Text(catalog, "revision"));
+  window->set_about_source_modified(catalog.value("sourceModified", false));
   window->set_about_source_url(Text(catalog, "sourceURL"));
   window->set_about_build_url(Text(catalog, "buildURL"));
+  window->set_feedback_url(Text(catalog, "feedbackURL"));
 }
 
 }  // namespace crossdesk::about

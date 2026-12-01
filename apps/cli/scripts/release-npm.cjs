@@ -9,7 +9,7 @@ const { setTimeout: sleep } = require('node:timers/promises');
 const project = require('../package.json');
 const platforms = require('../npm/platforms.json');
 const registry = 'https://registry.npmjs.org/';
-const repository = 'kunkundi/crossdesk';
+const repository = process.env.NEXTDESK_PUBLISH_REPOSITORY;
 
 function versionParts(version) {
   const match = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([\da-zA-Z-]+(?:\.[\da-zA-Z-]+)*))?$/.exec(version);
@@ -46,6 +46,7 @@ function releasePlan() {
   const ref = process.env.GITHUB_REF || '';
   if (!dryRun) {
     assert.equal(process.env.GITHUB_ACTIONS, 'true', 'Real publishing must run in GitHub Actions.');
+    assert(repository, 'Set NEXTDESK_PUBLISH_REPOSITORY to the NextDesk release repository.');
     assert.equal(process.env.GITHUB_REPOSITORY, repository, 'Unexpected publishing repository.');
     assert(['push', 'workflow_dispatch'].includes(process.env.GITHUB_EVENT_NAME), 'Unsupported publishing event.');
     assert.equal(ref, `refs/tags/cli-v${version}`, 'Publish only from the matching cli-vVERSION tag.');
@@ -78,7 +79,7 @@ function inspect(file, name, version) {
   assert.equal(manifest.name, name, `Unexpected package in ${file}`);
   assert.equal(manifest.version, version, `Unexpected version in ${file}`);
   assert(!manifest.private && !manifest.scripts, `${name}: publish only generated packages without lifecycle scripts.`);
-  assert.equal(manifest.repository?.url, project.repository.url, `${name}: repository mismatch.`);
+  assert.equal(manifest.repository?.url, project.repository?.url, `${name}: repository mismatch.`);
   assert.deepEqual(manifest.publishConfig, { access: 'public', registry }, `${name}: publishConfig mismatch.`);
   const result = JSON.parse(npm(['pack', file, '--dry-run', '--json', '--ignore-scripts']));
   // npm 12 returns a name-keyed object; npm 11 and earlier return an array.

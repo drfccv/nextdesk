@@ -20,10 +20,10 @@ def git(*args, cwd=ROOT):
     return subprocess.check_output(['git', *args], cwd=cwd, text=True).strip()
 
 
-def write_pages(output, catalog, additional, revision, minirtc):
+def write_pages(output, catalog, additional, revision, minirtc, repository):
     """Small navigation catalog and separate, offline-selectable license documents."""
-    source = f'https://github.com/kunkundi/crossdesk/tree/{revision}'
-    mini_source = f'https://github.com/kunkundi/minirtc/tree/{minirtc}'
+    source = f'{repository}/tree/{revision}' if repository else ''
+    mini_source = f'https://github.com/drfccv/nextdesk/tree/{minirtc}'
     components = []
     for entry in catalog['components']:
         if entry['id'] not in COMPONENTS | {'crossdesk'}:
@@ -32,6 +32,7 @@ def write_pages(output, catalog, additional, revision, minirtc):
         if component['id'] == 'crossdesk':
             component['sourceURL'] = source
             component['documents'] = [
+                {'title': 'NextDesk — Modification and License Notice', 'text': (ROOT / 'NEXTDESK-NOTICE.txt').read_text(encoding='utf-8')},
                 {'title': 'LICENSE', 'text': (ROOT / 'LICENSE').read_text()},
                 {'title': 'apps/android/licenses/OPEN_SOURCE_NOTICE.txt',
                  'text': (ANDROID / 'licenses/OPEN_SOURCE_NOTICE.txt').read_text()},
@@ -87,7 +88,7 @@ def write_pages(output, catalog, additional, revision, minirtc):
         'schemaVersion': 1, 'revision': revision, 'tag': tag,
         'isModified': dirty,
         'sourceURL': source,
-        'buildInstructionsURL': f'https://github.com/kunkundi/crossdesk/blob/{quote(revision, safe="")}/apps/android/README.md',
+        'buildInstructionsURL': f'{repository}/blob/{quote(revision, safe="")}/apps/android/README.md' if repository else '',
         'buildDocuments': build_documents, 'miniRTCRevision': minirtc,
     }
     (output / 'SourceMetadata.json').write_text(json.dumps(metadata, ensure_ascii=False, indent=2)+'\n', encoding='utf-8')
@@ -100,15 +101,18 @@ def main():
     catalog = json.loads((ROOT / 'apps/ios/CrossDeskMobile/Resources/ThirdPartyLicenses.json').read_text())
     revision = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
     minirtc = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT / 'deps/submodules/minirtc', text=True).strip()
+    repository = os.environ.get("NEXTDESK_SOURCE_URL", "").strip().rstrip("/")
+    source = f"{repository}/tree/{revision}" if repository else revision
     parts = [
-        'CrossDesk Android — open-source notices\n',
-        'CrossDesk: GPL-3.0-only; MiniRTC: LGPL-3.0-only. Other components retain their own licenses.\n'
+        'NextDesk Android — open-source notices\n',
+        'NextDesk: GPL-3.0-only; MiniRTC: LGPL-3.0-only. Other components retain their own licenses.\n'
         'Open-source licenses govern use, modification and redistribution; their warranty limitations apply.\n'
         'You can rebuild/relink modified libraries and install an APK signed with your own key.\n',
         f'Application base revision: {revision}\nMiniRTC base revision: {minirtc}\n'
-        'This development build may contain local changes in CrossDesk and the MiniRTC submodule.\n'
-        'Source: https://github.com/kunkundi/crossdesk\n'
+        'This development build may contain local changes in NextDesk and the MiniRTC submodule.\n'
+        f'Source: {source}\n'
         'Build: apps/android/README.md; native source: deps/submodules/minirtc\n',
+        (ROOT / 'NEXTDESK-NOTICE.txt').read_text(encoding='utf-8'),
         (ROOT / 'LICENSE').read_text(),
     ]
     for component in catalog['components']:
@@ -123,7 +127,7 @@ def main():
         for document in component['documents']:
             parts.extend([document['title'], document['text']])
     (output / 'THIRD_PARTY_NOTICES.txt').write_text('\n\n'.join(parts), encoding='utf-8')
-    write_pages(output, catalog, additional, revision, minirtc)
+    write_pages(output, catalog, additional, revision, minirtc, repository)
 
 
 if __name__ == '__main__':

@@ -24,6 +24,7 @@
 #include "features/input/captured_keyboard_queue.h"
 #include "features/input/remote_mouse_buttons.h"
 #include "screen_sharing_power.h"
+#include "runtime/wayland_sharing_state.h"
 #include "speaker_capture_controller.h"
 
 struct SDL_AudioStream;
@@ -53,6 +54,8 @@ public:
   void DestroyDevices();
   void DestroyFactories();
 
+  static int MaxCaptureFrameRate();
+  WaylandSharingState wayland_sharing_state() const { return wayland_sharing_state_.load(); }
   int InitializeScreenCapturer();
   int EnsureCaptureReady();
   int StartScreenCapturer();
@@ -93,6 +96,12 @@ public:
   bool SendKeyboardCommand(int key_code, bool is_down, uint32_t scan_code,
                            bool extended);
   bool SendMouseCommand(const RemoteAction &action, int selected_display);
+  // Multi-point touch frame. False when the backend has no touch injection or
+  // the frame was rejected by the host input stack.
+  bool SendTouchCommand(const RemoteAction &action, int selected_display);
+  // Lifts every contact still held for remote controllers.
+  void ReleaseRemoteTouchPoints();
+  bool SupportsTouchInput();
   int SwitchDisplay(int display_id);
   InputOutcome ResetToInitialDisplay();
 
@@ -102,6 +111,9 @@ public:
   std::vector<DisplayInfo> display_info_list() const;
   // The same snapshot in the wire's host information form.
   std::vector<HostDisplay> host_display_list() const;
+  // Retimes the virtual output to the controller's frame rate when it is the
+  // captured display. Returns false when nothing was changed.
+  bool SetCaptureDisplayRefreshRate(int hz);
 
 private:
   int InitializeAudioOutput();
@@ -147,6 +159,7 @@ private:
   std::chrono::steady_clock::time_point last_frame_time_{};
   std::chrono::steady_clock::time_point next_frame_deadline_{};
   std::chrono::steady_clock::time_point next_capture_start_retry_{};
+  std::atomic<WaylandSharingState> wayland_sharing_state_{WaylandSharingState::kUnknown};
   std::mutex capture_metrics_mutex_;
   uint64_t capture_metrics_generation_ = 0;
   std::chrono::steady_clock::time_point capture_metrics_started_{};

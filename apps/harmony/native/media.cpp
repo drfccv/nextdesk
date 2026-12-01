@@ -40,6 +40,7 @@ void Renderer::Run() {
   EGLSurface surface = EGL_NO_SURFACE;
   OHNativeWindow* window = nullptr;
   GLuint program = 0, textures[2]{}, vertex_array = 0, vertex_buffer = 0;
+  GLsizei allocated_width = 0, allocated_height = 0;
   EGLConfig config{};
   auto destroy = [&] {
     if (display != EGL_NO_DISPLAY) {
@@ -143,13 +144,24 @@ void Renderer::Run() {
     const int rw = int(width * scale), rh = int(height * scale);
     glViewport((sw - rw) / 2, (sh - rh) / 2, rw, rh);
     glUseProgram(program); glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    // Allocate texture storage only when the frame size changes; a per-frame
+    // glTexImage2D reallocates ~6 MB at 1440p and stalls the receive pipeline.
+    const bool reallocate = width != allocated_width || height != allocated_height;
     for (int i = 0; i < 2; ++i) {
       glActiveTexture(GL_TEXTURE0 + i); glBindTexture(GL_TEXTURE_2D, textures[i]);
-      glTexImage2D(GL_TEXTURE_2D, 0, i ? GL_RG8 : GL_R8,
-          i ? width / 2 : width, i ? height / 2 : height, 0,
-          i ? GL_RG : GL_RED, GL_UNSIGNED_BYTE,
-          pixels.data() + (i ? size_t(width) * height : 0));
+      const GLsizei plane_w = i ? width / 2 : width;
+      const GLsizei plane_h = i ? height / 2 : height;
+      const GLenum format = i ? GL_RG : GL_RED;
+      const void* plane = pixels.data() + (i ? size_t(width) * height : 0);
+      if (reallocate) {
+        glTexImage2D(GL_TEXTURE_2D, 0, i ? GL_RG8 : GL_R8, plane_w, plane_h, 0,
+                     format, GL_UNSIGNED_BYTE, plane);
+      } else {
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, plane_w, plane_h, format,
+                        GL_UNSIGNED_BYTE, plane);
+      }
     }
+    allocated_width = width; allocated_height = height;
     glUniform1i(glGetUniformLocation(program, "yTex"), 0);
     glUniform1i(glGetUniformLocation(program, "uvTex"), 1);
     glBindVertexArray(vertex_array);

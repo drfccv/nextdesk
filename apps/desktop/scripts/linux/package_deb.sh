@@ -16,7 +16,7 @@ EXTRA_RECOMMENDATION="${4:-}"
 
 PKG_NAME="crossdesk"
 VIRTUAL_PACKAGE_NAME="crossdesk-virtual-desktop-xfce"
-APP_NAME="CrossDesk"
+APP_NAME="NextDesk"
 MAINTAINER="Junkun Di <junkun.di@hotmail.com>"
 DESCRIPTION="A simple cross-platform remote desktop client."
 ALSA_RUNTIME_DEP="libasound2 | libasound2t64"
@@ -151,7 +151,7 @@ fi
 exec /usr/lib/crossdesk/crossdesk-bin "$@"
 EOF
 chmod 0755 "$BIN_DIR/$PKG_NAME"
-ln -s "$PKG_NAME" "$BIN_DIR/$APP_NAME"
+ln -s "$PKG_NAME" "$BIN_DIR/CrossDesk"
 
 for size in 16 24 32 48 64 96 128 256; do
     install -d "$ICON_BASE_DIR/${size}x${size}/apps"
@@ -185,7 +185,7 @@ cat > "$DESKTOP_DIR/$PKG_NAME-remote-control.desktop" <<EOF
 [Desktop Entry]
 Version=1.0
 Name=$APP_NAME Remote Control
-Comment=Active CrossDesk remote control sessions
+Comment=Active NextDesk remote control sessions
 Exec=/usr/bin/$PKG_NAME
 Icon=$PKG_NAME
 StartupWMClass=$PKG_NAME-remote-control
@@ -202,7 +202,7 @@ for package_name in "$PKG_NAME" "$VIRTUAL_PACKAGE_NAME"; do
     other_package="$VIRTUAL_PACKAGE_NAME"
     if [[ "$package_name" == "$VIRTUAL_PACKAGE_NAME" ]]; then
         extra_depends=", $HEADLESS_RUNTIME_DEPS"
-        description="CrossDesk with Xfce and Xvfb for independent virtual desktops."
+        description="NextDesk with Xfce and Xvfb for independent virtual desktops."
         other_package="$PKG_NAME"
     fi
     cat > "$DEBIAN_DIR/control" <<EOF
@@ -226,12 +226,19 @@ EOF
     if [[ "$package_name" == "$VIRTUAL_PACKAGE_NAME" ]]; then
         echo "Provides: $PKG_NAME (= $DEB_VERSION)" >> "$DEBIAN_DIR/control"
     fi
+    DOC_DIR="$DEB_DIR/usr/share/doc/$package_name"
+    install -d "$DOC_DIR"
+    install -m 0644 "$PROJECT_ROOT/NEXTDESK-NOTICE.txt" "$DOC_DIR/NEXTDESK-NOTICE.txt"
+    install -m 0644 "$PROJECT_ROOT/LICENSE" "$DOC_DIR/LICENSE-GPL-3.0.txt"
+    install -m 0644 "$PROJECT_ROOT/deps/submodules/minirtc/LICENSE" "$DOC_DIR/LICENSE-MiniRTC-LGPL-3.0.txt"
     # Read beside the executable by the updater; never store this in user config.
     echo "$package_name" > "$PRIVATE_DIR/package-name"
     chmod 0644 "$PRIVATE_DIR/package-name"
     OUTPUT_FILE="$PROJECT_ROOT/${package_name}-linux-${DEBIAN_ARCH}-${APP_VERSION}.deb"
     rm -f "$OUTPUT_FILE"
     dpkg-deb --root-owner-group --build "$DEB_DIR" "$OUTPUT_FILE"
+    rm -f "$DOC_DIR/NEXTDESK-NOTICE.txt" "$DOC_DIR/LICENSE-GPL-3.0.txt" "$DOC_DIR/LICENSE-MiniRTC-LGPL-3.0.txt"
+    rmdir "$DOC_DIR"
     dpkg-deb --info "$OUTPUT_FILE" >/dev/null
     dpkg-deb --contents "$OUTPUT_FILE" > "$WORK_DIR/package-contents.txt"
 

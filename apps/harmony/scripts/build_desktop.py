@@ -54,15 +54,17 @@ def write_about_resources(output, version):
 
     revision = git(ROOT, 'rev-parse', 'HEAD')
     mini = git(ROOT / 'deps/submodules/minirtc', 'rev-parse', 'HEAD')
-    repository = 'https://github.com/kunkundi/crossdesk'
-    source = repository + (f'/tree/{revision}' if revision else '')
+    repository = os.environ.get("NEXTDESK_SOURCE_URL", "").strip().rstrip("/")
+    source = f'{repository}/tree/{revision}' if repository and revision else repository
     gpl = {'title': 'GNU GPL v3', 'text': (ROOT / 'LICENSE').read_text()}
     components = [
-        {'id': 'crossdesk', 'name': 'CrossDesk', 'version': version,
-         'license': 'GPL-3.0-only', 'sourceURL': source, 'documents': [gpl]},
+        {'id': 'crossdesk', 'name': 'NextDesk', 'version': version,
+         'license': 'GPL-3.0-only', 'sourceURL': source, 'documents': [
+             {'title': 'NextDesk — Modification and License Notice', 'text': (ROOT / 'NEXTDESK-NOTICE.txt').read_text(encoding='utf-8')},
+             gpl]},
         {'id': 'minirtc', 'name': 'MiniRTC', 'version': mini[:12],
          'license': 'LGPL-3.0-only',
-         'sourceURL': 'https://github.com/kunkundi/minirtc' + (f'/tree/{mini}' if mini else ''),
+         'sourceURL': 'https://github.com/drfccv/nextdesk' + (f'/tree/{mini}' if mini else ''),
          'documents': [{'title': 'GNU LGPL v3',
                         'text': (ROOT / 'deps/submodules/minirtc/LICENSE').read_text()}, gpl]},
         {'id': 'slint', 'name': 'Slint', 'version': '1.17.1', 'license': 'GPL-3.0-only',
@@ -84,7 +86,7 @@ def write_about_resources(output, version):
     components.sort(key=lambda item: (item['id'] != 'crossdesk', item['name'].lower()))
     data = json.dumps({'components': components, 'revision': revision[:12],
                        'sourceURL': source,
-                       'buildURL': f'{repository}/blob/{revision or "main"}/apps/harmony/README.md'},
+                       'buildURL': f'{repository}/blob/{revision or "main"}/apps/harmony/README.md' if repository else ''},
                       ensure_ascii=False, sort_keys=True).encode()
     body = '\n'.join(','.join(str(byte) for byte in data[i:i + 32]) + ','
                      for i in range(0, len(data), 32))
@@ -218,7 +220,9 @@ def main():
     for name in ['build-profile.json5', 'hvigorfile.ts', 'hvigor/hvigor-config.json5', 'entry/hvigorfile.ts',
                  'entry/src/main/resources/base/profile/main_pages.json',
                  'entry/src/main/resources/base/element/color.json', 'AppScope/resources/base/media/app_icon.png',
-                 'AppScope/app.json5', 'AppScope/resources/base/element/string.json']:
+                 'AppScope/resources/base/media/app_icon_layers.json', 'AppScope/resources/base/media/app_icon_background.png',
+                 'AppScope/resources/base/media/app_icon_foreground.png', 'AppScope/app.json5',
+                 'AppScope/resources/base/element/string.json']:
         copy(APP / name, PROJECT / name)
     profile = json.loads((APP / 'build-profile.json5').read_text())
     # The PC project contains only its own Index page.

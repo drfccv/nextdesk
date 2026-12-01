@@ -130,24 +130,53 @@ export class VideoSettings {
   applied: VideoValues;
   requestId: number = 0;
   appliedRequestId: number = 0;
+  rates: number[] = [30, 60];
+  private saved?: VideoValues;
+  private pendingFields: number = 0;
+  restore(value: VideoValues | undefined): void { if (value && this.valid(value)) this.saved = value; }
+  initialRequest(): VideoValues {
+    const value = this.saved ?? this.selection;
+    let fallback = this.rates[0];
+    for (const rate of this.rates) if (rate <= value.frameRate) fallback = rate;
+    return { quality: value.quality, frameRate: fallback, preference: value.preference };
+  }
   constructor(preference: number = 1, longEdge: number = 1920) {
     this.selection = { quality: longEdge > 0 && longEdge <= 1280 ? 0 : 1, frameRate: 30, preference: clamp(preference, 0, 2) };
     this.applied = this.selection;
   }
   valid(v: VideoValues): boolean { return Number.isInteger(v.quality) && v.quality >= 0 && v.quality <= 2 &&
-    (v.frameRate === 30 || v.frameRate === 60) && Number.isInteger(v.preference) && v.preference >= 0 && v.preference <= 2; }
-  support(value: boolean): void { this.supported = value; if (!value) { this.selection = this.applied; this.pending = this.failed = false; } }
-  begin(value: VideoValues): number {
-    if (!this.supported || !this.valid(value)) return -1;
+    this.validRate(v.frameRate) && Number.isInteger(v.preference) && v.preference >= 0 && v.preference <= 2; }
+  private validRate(rate: number): boolean { return rate === 30 || rate === 60 || rate === 90 || rate === 120; }
+  support(value: boolean, rates?: number[]): void {
+    this.supported = value;
+    this.rates = value && Array.isArray(rates) && rates.length <= 16
+      ? Array.from(new Set(rates.filter((rate: number) => this.validRate(rate)))).sort((a, b) => a - b)
+      : [];
+    if (this.rates.length === 0) this.rates = [30, 60];
+    if (!value) { this.selection = this.applied; this.pending = this.failed = false; this.pendingFields = 0; }
+  }
+  begin(value: VideoValues, fields: number = 0): number {
+    if (!this.supported || !this.valid(value) || !this.rates.includes(value.frameRate)) return -1;
+    if (!this.saved) this.saved = this.applied;
+    this.pendingFields |= fields;
     this.requestId = (this.requestId + 1) >>> 0; this.selection = value; this.pending = true; this.failed = false; return this.requestId;
   }
-  receive(value: VideoValues, id: number, accepted: boolean): void {
-    if (!this.supported || !this.valid(value) || !Number.isInteger(id) || id < 0 || id > 0xFFFFFFFF || ((this.requestId - id) | 0) < 0) return;
+  receive(value: VideoValues, id: number, accepted: boolean): VideoValues | undefined {
+    if (!this.supported || !this.valid(value) || !Number.isInteger(id) || id < 0 || id > 0xFFFFFFFF || ((this.requestId - id) | 0) < 0) return undefined;
     if (accepted && ((id - this.appliedRequestId) | 0) >= 0) { this.applied = value; this.appliedRequestId = id; }
-    if (id !== this.requestId) return;
+    if (id !== this.requestId) return undefined;
+    const fields = accepted && this.pending ? this.pendingFields : 0;
+    this.pendingFields = 0;
     this.pending = false; this.failed = !accepted; this.selection = this.applied;
+    if (fields === 0 || !this.saved) return undefined;
+    this.saved = {
+      quality: (fields & 1) !== 0 ? value.quality : this.saved.quality,
+      frameRate: (fields & 2) !== 0 ? value.frameRate : this.saved.frameRate,
+      preference: (fields & 4) !== 0 ? value.preference : this.saved.preference
+    };
+    return this.saved;
   }
-  expire(id: number): void { if (this.pending && id === this.requestId) { this.pending = false; this.failed = true; this.selection = this.applied; } }
+  expire(id: number): void { if (this.pending && id === this.requestId) { this.pending = false; this.pendingFields = 0; this.failed = true; this.selection = this.applied; } }
   feedback(): string { return !this.supported ? tr("连接建立后可调整，需被控端支持。") : this.failed ? tr("调整失败，请重试。") : this.pending ? tr("等待电脑端确认…") : ''; }
 }
 export interface Traffic { inbound: number; outbound: number; loss: number; }

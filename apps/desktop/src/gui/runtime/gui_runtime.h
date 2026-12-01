@@ -64,6 +64,14 @@ class GuiRuntime : protected gui_detail::GuiState {
   static void SdlCaptureAudioIn(void* userdata, uint8_t* stream, int len);
   static void SdlCaptureAudioOut(void* userdata, uint8_t* stream, int len);
 
+  bool AllowIncomingControl() const;
+  // UI thread. On a managed frontend the request is acknowledged by SYSTEM.
+  bool SetAllowIncomingControl(bool allowed);
+  void ApplyIncomingControl(bool allowed);
+  void InitializeIncomingControl();
+  std::atomic<bool> allow_incoming_control_{false};
+  bool incoming_control_initialized_ = false;
+
   void InitializeLan();
   void ApplyLanSettings();
   bool LanAvailable() const;
@@ -240,6 +248,10 @@ class GuiRuntime : protected gui_detail::GuiState {
   nlohmann::json pending_local_config_;
   uint64_t next_local_config_request_ = 0;
   bool local_config_sent_ = false;
+  std::optional<bool> pending_local_ingress_;
+  uint64_t local_ingress_request_ = 0;
+  bool local_ingress_sent_ = false;
+
   std::optional<bool> local_cursor_hidden_sent_;
   std::optional<bool> local_cursor_request_sent_;
   bool local_cursor_policy_ready_ = false;

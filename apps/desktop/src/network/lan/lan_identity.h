@@ -39,6 +39,8 @@ std::string RandomHex(size_t bytes);
 bool ValidPassword(const std::string& password);
 bool VerifyLanCertificate(X509* cert);
 
+enum class InboundPasswordMode { Temporary, Security, Either };
+
 // Files are separate from cloud settings and thumbnail credentials. A corrupt
 // store is an error; it must never be replaced with a newly generated identity.
 class Identity {
@@ -48,6 +50,11 @@ class Identity {
   static std::pair<std::string, nlohmann::json> GeneratePassword();
   void SetPassword(const std::string& password, const nlohmann::json& verifier);
   std::string ReadPassword() const;
+  // The security password is verifier-only; it is never recoverable for display.
+  bool has_security_password() const {
+    return state_.contains("security_verifier");
+  }
+  InboundPasswordMode inbound_password_mode() const;
   static nlohmann::json RegisterPassword(const std::string& password);
   static bool CurrentVerifier(const nlohmann::json& verifier);
   static bool VerifyPassword(const nlohmann::json& verifier,
@@ -72,6 +79,12 @@ class Identity {
   const nlohmann::json& settings() const { return state_.at("settings"); }
 
  private:
+  friend class SessionManager;
+  const nlohmann::json& security_verifier() const {
+    return state_.at("security_verifier");
+  }
+  void SaveSecurityVerifier(const nlohmann::json& verifier);
+  void SaveInboundPasswordMode(InboundPasswordMode mode);
   void Save(const nlohmann::json& state);
   std::filesystem::path directory_;
   std::string id_;

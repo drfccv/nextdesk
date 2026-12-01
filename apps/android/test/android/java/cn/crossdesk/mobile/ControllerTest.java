@@ -68,6 +68,48 @@ public class ControllerTest {
             instrumentation.waitForIdleSync();assertEquals("One desktop connection must notify the UI only once",1,notifications.get());
         }finally{session.close();worker.submit(()->{}).get(5,TimeUnit.SECONDS);}
     }
+    @Test public void touchMenuRemainsVisibleBeforeAndAfterCapability() {
+        var instrumentation = InstrumentationRegistry.getInstrumentation();
+        instrumentation.runOnMainSync(() -> {
+            Context context = instrumentation.getTargetContext();
+            SessionControls.Actions actions = new SessionControls.Actions() {
+                public void disconnect() {} public void display() {} public void clipboard() {}
+                public void key(int code) {} public void chord(int code, int[] modifiers) {}
+                public void shortcut(int code) {} public void text(String value) {}
+                public void mute() {} public void mouse() {} public void sendFile() {}
+                public void saveFile() {} public void secureAttention() {}
+                public void videoSettings(int field, int value) {}
+            };
+            SessionControls controls = new SessionControls(context, new MobileUi(context), size -> {}, actions);
+            var orb = findControl(controls, L10n.tr("展开远程控制菜单"));
+            assertNotNull(orb);
+            orb.performClick();
+            String touchLabel = L10n.tr("平板触控");
+            var before = findControl(controls, touchLabel);
+            assertNotNull(before);
+            assertFalse(before.isEnabled());
+            controls.setTouchSupported(true);
+            var after = findControl(controls, touchLabel);
+            assertNotNull(after);
+            assertTrue(after.isEnabled());
+            controls.setTouchMode(true);
+            assertNotNull(findControl(controls, L10n.tr("退出平板触控")));
+            controls.setTouchSupported(false);
+            assertFalse(findControl(controls, touchLabel).isEnabled());
+        });
+    }
+
+    private static android.view.View findControl(android.view.View view, String name) {
+        if (name.contentEquals(view.getContentDescription() == null ? "" : view.getContentDescription())) return view;
+        if (view instanceof android.view.ViewGroup group) {
+            for (int i = 0; i < group.getChildCount(); i++) {
+                var match = findControl(group.getChildAt(i), name);
+                if (match != null) return match;
+            }
+        }
+        return null;
+    }
+
     @Test public void keyboardSupportsDesktopVirtualKeys() {
         assertEquals(0x41, KeyMap.windowsCode(KeyEvent.KEYCODE_A));
         assertEquals(0x2E, KeyMap.windowsCode(KeyEvent.KEYCODE_FORWARD_DEL));

@@ -34,6 +34,9 @@ class ScreenCapturerLinux : public ScreenCapturer {
   int Resume(int monitor_index) override;
 
   // A viewer subscription idles X11 readback while the session stays live.
+  bool UsesWaylandPortal() const;
+  bool WaylandCaptureReady() const;
+  bool WaylandCaptureFinished() const;
   void SetX11VideoWanted(bool wanted);
   int SwitchTo(int monitor_index) override;
   int ResetToInitialMonitor() override;
@@ -48,9 +51,6 @@ class ScreenCapturerLinux : public ScreenCapturer {
   int InitDrm();
   int InitWayland();
   int RefreshCurrentBackend();
-  bool TryFallbackToDrm(bool show_cursor);
-  bool TryFallbackToX11(bool show_cursor);
-  bool TryFallbackToWayland(bool show_cursor);
   void UpdateAliasesFromBackend(ScreenCapturer* backend);
   std::string MapStreamId(const char* reported_stream_id) const;
 

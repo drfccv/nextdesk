@@ -18,7 +18,7 @@ std::wstring GetExecutablePath() {
 
 void PrintUsage() {
   std::cout
-      << "CrossDesk Windows service skeleton\n"
+      << "NextDesk Windows service skeleton\n"
       << "  --service    Run under the Windows Service Control Manager\n"
       << "  --console    Run the service loop in console mode\n"
       << "  --install    Install the service for the current executable\n"
@@ -33,7 +33,7 @@ void PrintUsage() {
 }  // namespace
 
 int main(int argc, char* argv[]) {
-  crossdesk::CrossDeskServiceHost host;
+  crossdesk::NextDeskServiceHost host;
 
   if (argc <= 1) {
     PrintUsage();
@@ -50,35 +50,35 @@ int main(int argc, char* argv[]) {
   if (command == "--install") {
     std::wstring executable_path = GetExecutablePath();
     bool success = !executable_path.empty() &&
-                   crossdesk::InstallCrossDeskService(executable_path);
+                   crossdesk::InstallNextDeskService(executable_path);
     std::cout << (success ? "install ok" : "install failed") << std::endl;
     return success ? 0 : 1;
   }
   if (command == "--uninstall") {
-    bool success = crossdesk::UninstallCrossDeskService();
+    bool success = crossdesk::UninstallNextDeskService();
     std::cout << (success ? "uninstall ok" : "uninstall failed") << std::endl;
     return success ? 0 : 1;
   }
   if (command == "--start") {
-    bool success = crossdesk::StartCrossDeskService();
+    bool success = crossdesk::StartNextDeskService();
     std::cout << (success ? "start ok" : "start failed") << std::endl;
     return success ? 0 : 1;
   }
   if (command == "--stop") {
-    bool success = crossdesk::StopCrossDeskService();
+    bool success = crossdesk::StopNextDeskService();
     std::cout << (success ? "stop ok" : "stop failed") << std::endl;
     return success ? 0 : 1;
   }
   if (command == "--sas") {
-    std::cout << crossdesk::QueryCrossDeskService("sas") << std::endl;
+    std::cout << crossdesk::QueryNextDeskService("sas") << std::endl;
     return 0;
   }
   if (command == "--ping") {
-    std::cout << crossdesk::QueryCrossDeskService("ping") << std::endl;
+    std::cout << crossdesk::QueryNextDeskService("ping") << std::endl;
     return 0;
   }
   if (command == "--status") {
-    std::cout << crossdesk::QueryCrossDeskService("status") << std::endl;
+    std::cout << crossdesk::QueryNextDeskService("status") << std::endl;
     return 0;
   }
 

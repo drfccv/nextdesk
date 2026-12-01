@@ -41,6 +41,7 @@ env:
   XMAKE_MIN_VERSION: "3.1.1"
   CROSSDESK_UPDATE_PUBLIC_KEY: ${{ vars.CROSSDESK_UPDATE_PUBLIC_KEY }}
   CROSSDESK_DESKTOP_VERSION: ${{ inputs.desktop_version }}
+  NEXTDESK_SOURCE_URL: ${{ github.server_url }}/${{ github.repository }}
 
 jobs:
   prepare-version:
@@ -491,6 +492,10 @@ jobs:
           $nsisPluginDir = "C:\Program Files (x86)\NSIS\Plugins\x86-unicode"
           copy "${{ github.workspace }}\apps\desktop\scripts\windows\nsProcess.dll" $nsisPluginDir
 
+      - name: Prepare verified virtual display driver
+        shell: pwsh
+        run: ./apps/desktop/scripts/windows/prepare_vdd.ps1
+
       - name: Build CrossDesk
         run: |
           xmake f --CROSSDESK_VERSION=${{ env.VERSION_NUM }} --USE_CUDA=true -y
@@ -506,7 +511,7 @@ jobs:
         id: upload-unsigned-windows-installer
         uses: actions/upload-artifact@v7
         with:
-          path: ${{ github.workspace }}/apps/desktop/scripts/windows/crossdesk-win-x64-${{ env.VERSION_NUM }}.exe
+          path: ${{ github.workspace }}/apps/desktop/scripts/windows/nextdesk-win-x64-${{ env.VERSION_NUM }}.exe
           archive: false
           if-no-files-found: error
           retention-days: 1
@@ -530,7 +535,7 @@ jobs:
         if: github.event_name == 'workflow_dispatch' && inputs.sign_windows_test
         shell: pwsh
         run: |
-          $installerName = "crossdesk-win-x64-${{ env.VERSION_NUM }}.exe"
+          $installerName = "nextdesk-win-x64-${{ env.VERSION_NUM }}.exe"
           $signedInstaller = Join-Path "${{ github.workspace }}\signpath\signed-installer" $installerName
           $destination = Join-Path "${{ github.workspace }}\apps\desktop\scripts\windows" $installerName
 
@@ -555,51 +560,15 @@ jobs:
       - name: Package Portable
         shell: pwsh
         run: |
-          $buildDir = "${{ github.workspace }}\build\windows\x64\release"
-          $portableDir = "${{ github.workspace }}\portable"
-          New-Item -ItemType Directory -Force -Path $portableDir
-
-          $portableFiles = @(
-            @("crossdesk.exe", "CrossDesk.exe"),
-            @("crossdesk_service.exe", "crossdesk_service.exe"),
-            @("crossdesk_session_helper.exe", "crossdesk_session_helper.exe"),
-            @("crossdesk_privacy_cursor_helper.exe", "crossdesk_privacy_cursor_helper.exe"),
-            @("crossdesk_privacy_window.dll", "crossdesk_privacy_window.dll"),
-            @("slint_cpp.dll", "slint_cpp.dll")
-          )
-
-          foreach ($file in $portableFiles) {
-            $source = Join-Path $buildDir $file[0]
-            $destination = Join-Path $portableDir $file[1]
-            if (!(Test-Path $source)) {
-              throw "Missing portable package file: $source"
-            }
-            Copy-Item $source $destination -Force
-          }
-
-          Copy-Item (Join-Path $buildDir "*.dll") $portableDir -Force
-
-          # Bundled Amyuni usbmmidd_v2 virtual display driver (headless hosts)
-          $driverDir = Join-Path $buildDir "usbmmidd_v2"
-          if (!(Test-Path (Join-Path $driverDir "deviceinstaller64.exe"))) {
-            throw "Missing bundled usbmmidd_v2 driver package: $driverDir"
-          }
-          Copy-Item $driverDir (Join-Path $portableDir "usbmmidd_v2") -Recurse -Force
-
-          foreach ($file in $portableFiles) {
-            $packagedFile = Join-Path $portableDir $file[1]
-            if (!(Test-Path $packagedFile)) {
-              throw "Portable package is missing: $packagedFile"
-            }
-          }
-
-          Compress-Archive -Path "$portableDir\*" -DestinationPath "${{ github.workspace }}\crossdesk-win-x64-portable-${{ env.VERSION_NUM }}.zip"
+          & apps/desktop/scripts/windows/package_portable.ps1 `
+            -BuildDirectory "${{ github.workspace }}\build\windows\x64\release" `
+            -OutputZip "${{ github.workspace }}\crossdesk-win-x64-portable-${{ env.VERSION_NUM }}.zip"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v6
         with:
           name: crossdesk-win-x64-${{ env.VERSION_NUM }}
-          path: ${{ github.workspace }}/apps/desktop/scripts/windows/crossdesk-win-x64-${{ env.VERSION_NUM }}.exe
+          path: ${{ github.workspace }}/apps/desktop/scripts/windows/nextdesk-win-x64-${{ env.VERSION_NUM }}.exe
 
       - name: Upload portable artifact
         uses: actions/upload-artifact@v6
@@ -632,6 +601,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
+        with:
+          submodules: recursive
 
       - name: Download all artifacts
         uses: actions/download-artifact@v8
@@ -644,10 +615,14 @@ jobs:
             ["", "## What’s new", ""] + (."en-US" | map("- " + .)) + [""]) | .[]' \
             apps/desktop/resources/release-notes.json > "$RUNNER_TEMP/release-notes.md"
           cat >> "$RUNNER_TEMP/release-notes.md" << EOF
-          ## Corresponding source
+          ## License and corresponding source
+
+          NextDesk is a modified build of CrossDesk under GPL-3.0-only.
+          [Modification and license notice](${NEXTDESK_SOURCE_URL}/blob/${GITHUB_SHA}/NEXTDESK-NOTICE.txt).
 
           Source for these binaries: [${GITHUB_REF_NAME}](https://github.com/${GITHUB_REPOSITORY}/tree/${GITHUB_SHA}).
-          Clone that version with recursive submodules. The repository includes the build scripts and dependency patches.
+          Download nextdesk-source.tar.gz from the release assets or clone that commit with recursive submodules. Both include the MiniRTC revision, build scripts and dependency patches.
+          See [binary distribution instructions](${NEXTDESK_SOURCE_URL}/blob/${GITHUB_SHA}/docs/DISTRIBUTING.md) for dependency sources and relinking information.
           [iOS source, modification and rebuild instructions](https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_SHA}/apps/ios/README.md).
           The iOS archive also contains the exact source revision and third-party source catalog with archive checksums.
           [Android source and rebuild instructions](https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_SHA}/apps/android/README.md).
@@ -680,8 +655,11 @@ jobs:
           done
           cp artifacts/crossdesk-ios-arm64-unsigned-${{ needs.build-ios.outputs.version }}/* release/crossdesk-ios-arm64-unsigned-${{ needs.build-ios.outputs.version }}.zip
           cp artifacts/crossdesk-android-arm64-${{ needs.build-android.outputs.version }}/*.apk release/crossdesk-android-arm64-${{ needs.build-android.outputs.version }}.apk
-          cp artifacts/crossdesk-win-x64-${{ needs.prepare-version.outputs.version }}/* release/crossdesk-win-x64-${{ needs.prepare-version.outputs.version }}.exe
+          cp artifacts/crossdesk-win-x64-${{ needs.prepare-version.outputs.version }}/* release/nextdesk-win-x64-${{ needs.prepare-version.outputs.version }}.exe
           cp artifacts/crossdesk-win-x64-portable-${{ needs.prepare-version.outputs.version }}/* release/crossdesk-win-x64-portable-${{ needs.prepare-version.outputs.version }}.zip
+
+      - name: Archive exact NextDesk and MiniRTC source
+        run: python3 scripts/archive_source.py --ref "$GITHUB_SHA" --output release/nextdesk-source.tar.gz
 
       - name: List release files
         run: ls -lh release/
@@ -718,6 +696,7 @@ jobs:
           body_path: ${{ runner.temp }}/release-notes.md
 
       - name: Upload artifacts to server
+        if: vars.NEXTDESK_DEPLOY_DOWNLOAD_SERVER == 'true'
         uses: burnett01/rsync-deployments@5.2
         with:
           switches: -avzr --progress
@@ -728,12 +707,14 @@ jobs:
           remote_key: ${{ secrets.SERVER_KEY }}
 
       - name: Download current version.json
+        if: vars.NEXTDESK_DEPLOY_DOWNLOAD_SERVER == 'true'
         run: |
           curl --fail --silent --show-error --retry 3 --max-time 30 \
             -H 'Cache-Control: no-cache' \
             https://version.crossdesk.cn/version.json -o current-version.json
 
       - name: Generate version.json for all platforms
+        if: vars.NEXTDESK_DEPLOY_DOWNLOAD_SERVER == 'true'
         env:
           RELEASE_TAG: ${{ needs.prepare-version.outputs.version }}
           CROSSDESK_UPDATE_PRIVATE_KEY: ${{ secrets.CROSSDESK_UPDATE_PRIVATE_KEY }}
@@ -744,6 +725,7 @@ jobs:
             --notes "${RUNNER_TEMP}/release-notes.md"
 
       - name: Upload version.json to server
+        if: vars.NEXTDESK_DEPLOY_DOWNLOAD_SERVER == 'true'
         uses: burnett01/rsync-deployments@5.2
         with:
           switches: -avzr

@@ -37,7 +37,48 @@ final class RemoteVideoView extends FrameLayout implements SurfaceHolder.Callbac
     private float pinchSpan;
     private long touchRevision;
     private boolean suppressPointerGesture;
+    private boolean touchMode;
+    private final RemoteTouchInput touchInput;
+    private final android.os.Handler touchHandler = new Handler(Looper.getMainLooper());
+    private final Runnable touchLongPress = this::fireTouchLongPress;
+    private float touchDownX, touchDownY;
+    private boolean touchActive, touchLongPressFired;
+    // True while the current gesture started outside the rendered picture.
+    private boolean touchGestureLocal;
+    // Set while a local-only gesture runs, so the shared two-finger handler
+    // cannot fall back to sending a remote wheel event.
+    private boolean localGestureInProgress;
     void setRelative(boolean value) { releaseMouse(); relative=value; }
+    /**
+     * Tablet touch mode sends every finger to the desktop as a real touch
+     * contact instead of driving a cursor, so system pinch/scroll gestures reach
+     * the remote app. Leaving the mode lifts anything still held.
+     */
+    void setTouchMode(boolean value) {
+        if (touchMode == value) return;
+        touchHandler.removeCallbacks(touchLongPress);
+        touchActive = false;
+        touchLongPressFired = false;
+        touchGestureLocal = false;
+        if (!value) touchInput.cancel();
+        releaseMouse();
+        touchMode = value;
+        cursor.setVisibility(value ? GONE : VISIBLE);
+    }
+    boolean touchMode() { return touchMode; }
+    /**
+     * Windows delivers a held touch as a system press-and-hold gesture, which
+     * most desktop apps ignore. Lift the contact and send an explicit right
+     * click so long press behaves like the cursor modes do.
+     */
+    private void fireTouchLongPress() {
+        if (!touchMode || !touchActive) return;
+        touchLongPressFired = true;
+        touchInput.cancel();
+        float nx = viewport.normalizedX(touchDownX), ny = viewport.normalizedY(touchDownY);
+        sendMouse(nx, ny, 3, 0);
+        sendMouse(nx, ny, 4, 0);
+    }
     void setPictureInPicture(boolean value) {
         if(pictureInPicture==value)return;
         releaseMouse();pictureInPicture=value;cursor.setVisibility(value?GONE:VISIBLE);fit();
@@ -52,6 +93,7 @@ final class RemoteVideoView extends FrameLayout implements SurfaceHolder.Callbac
     RemoteVideoView(Context context, NativeSession session) {
         super(context); this.session = session;
         mouseInput = new RemoteMouseInput(this::sendMouse);
+        touchInput = new RemoteTouchInput(session::touch, viewport);
         mouseInput.relativeMotion = this::moveRelative;
         setBackgroundColor(Color.BLACK);
         video = new SurfaceView(context); video.getHolder().addCallback(this);
@@ -171,7 +213,73 @@ final class RemoteVideoView extends FrameLayout implements SurfaceHolder.Callbac
         return true;
     }
     private void click(int down, int up) { mouseInput.click(down,up); }
+    /**
+     * Local two-finger zoom/pan for gestures that begin outside the rendered
+     * picture. Produces no remote mouse or touch events by design: the black
+     * bars belong to the local canvas, not to the remote desktop.
+     */
+    private boolean localViewGesture(MotionEvent e) {
+        final int action = e.getActionMasked();
+        if (action == MotionEvent.ACTION_POINTER_DOWN) twoFinger = true;
+        if (twoFinger && e.getPointerCount() >= 2 &&
+                (action == MotionEvent.ACTION_MOVE ||
+                        action == MotionEvent.ACTION_POINTER_DOWN ||
+                        action == MotionEvent.ACTION_POINTER_UP)) {
+            localGestureInProgress = true;
+            try {
+                updateTwoFingers(e);
+            } finally {
+                localGestureInProgress = false;
+            }
+        }
+        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+            twoFinger = false;
+            viewport.finishGesture();
+            applyViewport();
+            viewportPanActive = false;
+        }
+        return true;
+    }
     private boolean touch(MotionEvent e) {
+        // Touch mode owns every pointer: the viewport two-finger gesture must
+        // not consume the second finger, because it belongs to the desktop now.
+        if (touchMode) {
+            final int action = e.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) {
+                // A gesture that starts outside the picture must not press on
+                // the remote desktop at the image edge; the letterbox is a
+                // canvas for zooming the local view instead.
+                touchGestureLocal = !viewport.contains(e.getX(), e.getY());
+                if (touchGestureLocal) {
+                    twoFinger = false;
+                    pinching = false;
+                    viewportPanActive = false;
+                    return true;
+                }
+                touchActive = true;
+                touchLongPressFired = false;
+                touchDownX = e.getX();
+                touchDownY = e.getY();
+                touchHandler.postDelayed(touchLongPress, ViewConfiguration.getLongPressTimeout());
+                if (remoteFocusChanged != null) remoteFocusChanged.run();
+            }
+            if (touchGestureLocal) return localViewGesture(e);
+            if (action == MotionEvent.ACTION_POINTER_DOWN) {
+                // A second finger starts a gesture, never a right click.
+                touchHandler.removeCallbacks(touchLongPress);
+            } else if (action == MotionEvent.ACTION_MOVE) {
+                if (!touchLongPressFired &&
+                        Math.hypot(e.getX(0) - touchDownX, e.getY(0) - touchDownY) > pinchSlop * 2)
+                    touchHandler.removeCallbacks(touchLongPress);
+            } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                touchHandler.removeCallbacks(touchLongPress);
+                touchActive = false;
+                if (touchLongPressFired) { touchLongPressFired = false; return true; }
+            }
+            // After a long press the contact is already lifted; swallow the rest.
+            if (touchLongPressFired) return true;
+            return touchInput.handle(e);
+        }
         int action = e.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) {
             twoFinger = pinching = viewportPanActive = false;
@@ -246,7 +354,7 @@ final class RemoteVideoView extends FrameLayout implements SurfaceHolder.Callbac
                 viewport.panBy(focusX - twoFingerX, focusY - twoFingerY);
                 applyViewport();
             }
-        } else if (viewport.contains(focusX, focusY)) {
+        } else if (!localGestureInProgress && viewport.contains(focusX, focusY)) {
             float delta = focusY - scrollY;
             if (Math.abs(delta) > 16 * getResources().getDisplayMetrics().density) {
                 session.pointer(x, y, 7, delta > 0 ? 1 : -1);
@@ -255,7 +363,24 @@ final class RemoteVideoView extends FrameLayout implements SurfaceHolder.Callbac
         }
     }
     @Override public boolean performClick() { super.performClick(); return true; }
-    @Override public void surfaceCreated(SurfaceHolder holder) { session.surface(holder.getSurface()); }
+    private int preferredFrameRate;
+
+    void frameRate(int rate) {
+        preferredFrameRate = rate > 60 ? rate : 0;
+        applyFrameRate(video.getHolder().getSurface());
+    }
+
+    private void applyFrameRate(android.view.Surface surface) {
+        if (android.os.Build.VERSION.SDK_INT >= 30 && surface.isValid()) {
+            surface.setFrameRate(preferredFrameRate, android.view.Surface.FRAME_RATE_COMPATIBILITY_DEFAULT);
+        }
+    }
+
+    @Override public boolean onTouchEvent(MotionEvent event) { return touch(event); }
+    @Override public void surfaceCreated(SurfaceHolder holder) {
+        applyFrameRate(holder.getSurface());
+        session.surface(holder.getSurface());
+    }
     @Override public void surfaceChanged(SurfaceHolder holder,int format,int width,int height) { }
     @Override public void surfaceDestroyed(SurfaceHolder holder) { releaseMouse(); session.surface(null); }
     @Override protected void onDetachedFromWindow() { releaseMouse(); super.onDetachedFromWindow(); }

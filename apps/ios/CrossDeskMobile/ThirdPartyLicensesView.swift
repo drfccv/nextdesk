@@ -12,7 +12,7 @@ private struct LicensedComponent: Decodable, Identifiable {
     let name: String
     let version: String
     let license: String
-    let sourceURL: URL
+    let sourceURL: URL?
     let buildSourceURL: URL?
     let documents: [LicenseDocument]
 
@@ -24,7 +24,7 @@ private struct LicensedComponent: Decodable, Identifiable {
         return currentVersion.count == 40 ? String(currentVersion.prefix(12)) : currentVersion
     }
 
-    var resolvedSourceURL: URL {
+    var resolvedSourceURL: URL? {
         if id == "crossdesk" {
             return SourceMetadata.bundled?.sourceURL ?? sourceURL
         }
@@ -64,9 +64,9 @@ struct SourceMetadata: Decodable {
     let revision: String
     let tag: String?
     let isModified: Bool
-    let sourceURL: URL
-    let buildInstructionsURL: URL
-    let privacyPolicyURL: URL
+    let sourceURL: URL?
+    let buildInstructionsURL: URL?
+    let privacyPolicyURL: URL?
     let componentSources: [String: ComponentSourceMetadata]
 
     static let bundled: SourceMetadata? = {
@@ -81,6 +81,9 @@ struct ThirdPartyLicensesView: View {
     @EnvironmentObject private var appUpdates: AppUpdateChecker
     var body: some View {
         List {
+            Section {
+                Text(NSLocalizedString("NextDesk 基于 CrossDesk 二次开发，遵循 GPL-3.0-only，在适用法律允许的范围内不提供担保。", comment: ""))
+            }
             Section {
                 LabeledContent(NSLocalizedString("版本", comment: ""), value: appUpdates.currentVersion)
                 if appUpdates.updateAvailable, let appStoreURL = appUpdates.appStoreURL {
@@ -221,12 +224,18 @@ private struct SourceCodeView: View {
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     }
-                    Link(NSLocalizedString("查看源码", comment: ""), destination: source.sourceURL)
-                    Link(NSLocalizedString("构建说明", comment: ""), destination: source.buildInstructionsURL)
+                    if let url = source.sourceURL {
+                        Link(NSLocalizedString("查看源码", comment: ""), destination: url)
+                    }
+                    if let url = source.buildInstructionsURL {
+                        Link(NSLocalizedString("构建说明", comment: ""), destination: url)
+                    }
                 } else {
                     Text(NSLocalizedString("本版本源码信息暂不可用。", comment: ""))
                         .foregroundStyle(.secondary)
-                    Link(NSLocalizedString("项目主页", comment: ""), destination: application.sourceURL)
+                    if let url = application.sourceURL {
+                        Link(NSLocalizedString("项目主页", comment: ""), destination: url)
+                    }
                 }
             }
         }
@@ -246,7 +255,9 @@ private struct ComponentLicenseView: View {
                 LabeledContent(NSLocalizedString("版本", comment: ""), value: component.displayVersion)
                     .textSelection(.enabled)
                 LabeledContent(NSLocalizedString("许可", comment: ""), value: component.license)
-                Link(NSLocalizedString("查看源码", comment: ""), destination: component.resolvedSourceURL)
+                if let url = component.resolvedSourceURL {
+                    Link(NSLocalizedString("查看源码", comment: ""), destination: url)
+                }
                 if let buildSourceURL = component.resolvedBuildSourceURL {
                     Link(NSLocalizedString("构建配方与项目补丁", comment: ""), destination: buildSourceURL)
                 }

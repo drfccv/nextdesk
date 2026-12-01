@@ -82,6 +82,8 @@ sequenceDiagram
 4. 服务端的加入通知驱动被控端发起 offer，控制端回复 answer；双方通过服务端转发 ICE 候选。支持新版协议的服务端提供每次连接的 ICE 配置及有效期，客户端仍保留旧服务端兼容路径。
 5. MiniRTC 根据中继设置、对端能力和网络条件选择直连或中继。数据不通过信令 WebSocket 搬运。当前桌面端始终请求 SRTP；原生 ID 会话仍允许第 4.1 节所述的旧端兼容行为，因此请求 SRTP 不代表所有数据最终都经过加密。
 
+自动模式下，支持中继升级的原生端优先选择通过 ICE 检查的 TURN 路径。 初次建链时，控制 ICE 的一方会在正常发送节奏内提前检查首个使用本地或对端 UDP 中继的候选对。有可用直连时，初次提名最多为 TURN 多等待 600 ms。先选中中继时，ICE 在原会话中继续检查直连，至少 500 ms 后才开始提名可用的直连，升级窗口为 30 秒。双方还须协商中继恢复能力。直连的 ICE consent 超时后，控制 ICE 的一方最多用 4 秒重新验证并提名此前选中的中继。同一 ICE 会话恢复一次中继。恢复需要原中继仍可用。
+
 官方服务与自托管服务采用同一路径，区别是服务地址、证书信任和部署配置。两端必须接入同一服务。ID 登录状态和远控数据连接是分别管理的，信令存在重连与会话恢复处理，不能把每次信令重连都视为新建远控会话。
 
 对应代码：[桌面连接流程](../apps/desktop/src/gui/runtime/connection_runtime.cpp)、[本机 Peer 初始化](../apps/desktop/src/gui/runtime/gui_runtime.cpp)、[MiniRTC 登录与 Join](../deps/submodules/minirtc/src/pc/peer_connection.cpp)、[信令 TLS 与重连](../deps/submodules/minirtc/src/ws/ws_client.cpp)。

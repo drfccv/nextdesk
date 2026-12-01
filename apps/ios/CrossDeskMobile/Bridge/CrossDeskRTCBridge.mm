@@ -21,6 +21,7 @@
 #include <app_version.h>
 #include <file_transfer_format.h>
 #include <remote_action.h>
+#include <device_wallpaper.h>
 #include <stream_names.h>
 #include "minirtc.h"
 #include "../../../../libs/controller/include/mobile_device_trust.h"
@@ -768,7 +769,8 @@ MiniRtcParams MakeParams(const RTCState &state, const std::string &user_id,
                           frameRate:(NSInteger)frameRate
                          preference:(NSInteger)preference
                           requestID:(uint32_t)requestID {
-  if (quality < 0 || quality > 2 || (frameRate != 30 && frameRate != 60) ||
+  if (quality < 0 || quality > 2 || (frameRate < 0 || frameRate > std::numeric_limits<int>::max() ||
+      !crossdesk::ValidVideoFrameRate(static_cast<int>(frameRate))) ||
       preference < 0 || preference > 2) return;
   const uint64_t generation = _activeControllerGeneration.load();
   dispatch_async(_rtcQueue, ^{
@@ -1218,6 +1220,10 @@ MiniRtcParams MakeParams(const RTCState &state, const std::string &user_id,
       }
     });
   });
+}
+
+- (void)requestDeviceWallpaper {
+  [self sendMessage:std::string(crossdesk::kDeviceWallpaperRequest) reliable:YES stream:kControlStream];
 }
 
 - (void)sendMessage:(const std::string &)message
@@ -1885,6 +1891,18 @@ MiniRtcParams MakeParams(const RTCState &state, const std::string &user_id,
       });
       return;
     }
+    if (const auto encoded = crossdesk::DeviceWallpaperBase64(std::string_view(data, size)); !encoded.empty()) {
+      NSData *base64 = [NSData dataWithBytes:encoded.data() length:encoded.size()];
+      NSData *jpeg = [[NSData alloc] initWithBase64EncodedData:base64 options:0];
+      if (jpeg.length < 4 || jpeg.length > crossdesk::kMaxWallpaperJpegBytes) return;
+      DispatchMain(^{
+        if (![self isControllerGenerationActive:generation]) return;
+        id<CrossDeskRTCBridgeDelegate> delegate = self.delegate;
+        if ([delegate respondsToSelector:@selector(rtcBridge:didReceiveDeviceWallpaper:)])
+          [delegate rtcBridge:self didReceiveDeviceWallpaper:jpeg];
+      });
+      return;
+    }
     RemoteAction action{};
     if (!action.from_json(std::string(data, size))) return;
     if (action.type == ControlType::video_codec_status) {
@@ -1938,6 +1956,8 @@ MiniRtcParams MakeParams(const RTCState &state, const std::string &user_id,
     }
     if (action.type != ControlType::host_infomation) return;
     const BOOL supports_video_settings = action.i.supports_video_settings;
+    NSMutableArray<NSNumber *> *video_frame_rates = [NSMutableArray array];
+    for (int rate : action.video_frame_rates) [video_frame_rates addObject:@(rate)];
     const BOOL supports_text_input = action.i.supports_text_input;
     NSString *platform = [NSString stringWithUTF8String:
         crossdesk::HostPlatformName(action.i.platform)];
@@ -1971,7 +1991,7 @@ MiniRtcParams MakeParams(const RTCState &state, const std::string &user_id,
       id<CrossDeskRTCBridgeDelegate> delegate = self.delegate;
       if ([delegate respondsToSelector:
               @selector(rtcBridge:didReceiveHostName:appVersion:platform:displayNames:
-                                  displaySizes:supportsVideoSettings:supportsTextInput:)]) {
+                                  displaySizes:supportsVideoSettings:videoFrameRates:supportsTextInput:)]) {
         [delegate rtcBridge:self
             didReceiveHostName:host_name ?: @""
                     appVersion:app_version ?: @""
@@ -1979,6 +1999,7 @@ MiniRtcParams MakeParams(const RTCState &state, const std::string &user_id,
                   displayNames:display_names
                   displaySizes:display_sizes
          supportsVideoSettings:supports_video_settings
+               videoFrameRates:video_frame_rates
              supportsTextInput:supports_text_input];
       }
     });

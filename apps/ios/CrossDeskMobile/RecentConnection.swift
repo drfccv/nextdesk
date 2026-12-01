@@ -22,6 +22,7 @@ struct RecentConnection: Codable, Identifiable, Equatable {
     var lastConnectedAt: Date
     var remembersPassword: Bool
     var thumbnailFileName: String?
+    var wallpaperFileName: String?
     var platform: RemoteHostPlatform
 
     var id: String { remoteID }
@@ -29,7 +30,8 @@ struct RecentConnection: Codable, Identifiable, Equatable {
 
     init(remoteID: String, displayName: String, lastConnectedAt: Date,
          remembersPassword: Bool, thumbnailFileName: String?,
-         platform: RemoteHostPlatform = .unknown, alias: String = "", groups: [String] = []) {
+         platform: RemoteHostPlatform = .unknown, alias: String = "", groups: [String] = [],
+         wallpaperFileName: String? = nil) {
         self.remoteID = remoteID
         self.hostName = displayName
         self.alias = alias
@@ -37,12 +39,13 @@ struct RecentConnection: Codable, Identifiable, Equatable {
         self.lastConnectedAt = lastConnectedAt
         self.remembersPassword = remembersPassword
         self.thumbnailFileName = thumbnailFileName
+        self.wallpaperFileName = wallpaperFileName
         self.platform = platform
     }
 
     private enum CodingKeys: String, CodingKey {
         case hostName = "displayName"
-        case remoteID, alias, groups, lastConnectedAt, remembersPassword, thumbnailFileName, platform
+        case remoteID, alias, groups, lastConnectedAt, remembersPassword, thumbnailFileName, wallpaperFileName, platform
     }
 
     init(from decoder: Decoder) throws {
@@ -54,6 +57,7 @@ struct RecentConnection: Codable, Identifiable, Equatable {
         lastConnectedAt = try values.decode(Date.self, forKey: .lastConnectedAt)
         remembersPassword = try values.decode(Bool.self, forKey: .remembersPassword)
         thumbnailFileName = try values.decodeIfPresent(String.self, forKey: .thumbnailFileName)
+        wallpaperFileName = try values.decodeIfPresent(String.self, forKey: .wallpaperFileName)
         // Adding platform metadata must not discard records saved by older apps.
         platform = (try? values.decode(RemoteHostPlatform.self, forKey: .platform)) ?? .unknown
     }

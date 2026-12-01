@@ -41,7 +41,26 @@ void PlatformMouseController::UpdateDisplayInfoList(
 }
 
 int PlatformMouseController::Destroy() {
+  ReleaseTouchPoints();
   return ReleasePressedButtons() == 7 ? 0 : -1;
+}
+
+int PlatformMouseController::SendTouchCommand(RemoteAction remote_action,
+                                              int display_index) {
+  std::vector<DisplayInfo> displays;
+  {
+    std::lock_guard<std::mutex> lock(display_info_mutex_);
+    displays = display_info_list_;
+  }
+  // The touch controller validates geometry and the action type itself; it is
+  // resolved against a snapshot so an injection never runs while the display
+  // list is being replaced.
+  return touch_controller_.SendTouchCommand(remote_action, display_index,
+                                            displays);
+}
+
+void PlatformMouseController::ReleaseTouchPoints() {
+  touch_controller_.ReleaseAll();
 }
 
 unsigned PlatformMouseController::ReleasePressedButtons(unsigned mask) {

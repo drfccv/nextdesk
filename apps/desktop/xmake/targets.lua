@@ -58,20 +58,35 @@ function setup_targets()
         after_build(copy_slint_runtime)
     rule_end()
 
-    -- Amyuni usbmmidd_v2 virtual display driver for headless Windows hosts.
-    -- The installer and the portable archive pick it up from the target
-    -- directory; the runtime looks for it next to the executables.
-    local function copy_usbmmidd_package(target)
+    -- Virtual Display Driver (IddCx) for headless Windows hosts. The installer
+    -- and the portable archive pick it up from the target directory. Its
+    -- binaries are vendored by scripts/windows/prepare_vdd.ps1, so a missing
+    -- package fails the build instead of shipping a host without a driver.
+    local function copy_vdd_package(target)
         if not target:is_plat("windows") then
             return
         end
-        local source = path.join(os.projectdir(), "apps/desktop/resources/windows/usbmmidd_v2")
-        assert(os.isfile(path.join(source, "deviceinstaller64.exe")),
-            "usbmmidd_v2 driver package not found: " .. source)
-        local destination = path.join(target:targetdir(), "usbmmidd_v2")
+        local source = path.join(os.projectdir(), "apps/desktop/resources/windows/vdd")
+        assert(os.isfile(path.join(source, "driver/MttVDD.inf")),
+            "virtual display driver package not found: " .. source ..
+            " (run scripts/windows/prepare_vdd.ps1)")
+        local destination = path.join(target:targetdir(), "vdd")
         os.tryrm(destination)
         os.cp(source, destination)
     end
+
+    -- The Windows resource compiler does not report files named in ICON entries.
+    rule("crossdesk.windows_brand_icon")
+        before_build(function (target)
+            local resources = target:sourcebatches()["win.sdk.resource"]
+            local icon = path.join(os.projectdir(), "apps/desktop/resources/windows/crossdesk.ico")
+            for _, objectfile in ipairs(resources.objectfiles) do
+                if os.isfile(objectfile) and os.mtime(icon) > os.mtime(objectfile) then
+                    os.rm(objectfile)
+                end
+            end
+        end)
+    rule_end()
 
     local crossdesk_windows_resource = "apps/desktop/resources/windows/crossdesk.rc"
     if is_config("CROSSDESK_PORTABLE", true) then
@@ -365,15 +380,18 @@ function setup_targets()
     if is_os("windows") then
         target("crossdesk_privacy_window")
             set_kind("shared")
+            set_basename("nextdesk_privacy_window")
             set_runtimes("MT")
             add_files("apps/desktop/src/platform/windows/privacy/band_module/main.cpp")
             add_files("apps/desktop/src/platform/windows/privacy/band_module/privacy_cover_renderer.cpp")
+            add_rules("crossdesk.windows_brand_icon")
             add_files("apps/desktop/resources/windows/crossdesk_privacy_window.rc",
                 {defines = windows_resource_defines})
             add_syslinks("user32", "gdi32", "dwmapi")
 
         target("crossdesk_privacy_cursor_helper")
             set_kind("binary")
+            set_basename("nextdesk_privacy_cursor_helper")
             add_files("apps/desktop/src/platform/windows/privacy/cursor_helper/main.cpp")
     end
 
@@ -391,12 +409,13 @@ function setup_targets()
                 "apps/desktop/src/platform/windows/screen_capturer/screen_capturer_win.cpp",
                 "apps/desktop/src/platform/windows/screen_capturer/screen_capturer_factory.cpp")
             add_files("apps/desktop/src/platform/windows/virtual_display/usbmmidd_virtual_display.cpp",
-                "apps/desktop/src/platform/windows/virtual_display/virtual_display_provisioner.cpp")
+                "apps/desktop/src/platform/windows/virtual_display/virtual_display_provisioner.cpp",
+                "apps/desktop/src/platform/windows/virtual_display/vdd_client.cpp")
             add_includedirs("apps/desktop/src/platform/windows",
                 "apps/desktop/src/platform/windows/screen_capturer",
                 "apps/desktop/src/platform/windows/service",
                 "apps/desktop/src/platform/windows/virtual_display")
-            add_syslinks("Setupapi", "RuntimeObject", {public = true})
+            add_syslinks("Setupapi", "Cfgmgr32", "RuntimeObject", {public = true})
         elseif is_os("macosx") then
             add_deps("privacy")
             add_mxxflags("-fobjc-arc")
@@ -458,12 +477,14 @@ function setup_targets()
         if is_os("windows") then
             add_files("apps/desktop/src/platform/windows/input/mouse/*.cpp",
                 "apps/desktop/src/platform/windows/input/keyboard/*.cpp",
+                "apps/desktop/src/platform/windows/input/touch/*.cpp",
                 "apps/desktop/src/platform/windows/input/windows_input_injector.cpp",
                 "apps/desktop/src/platform/windows/input/device_controller_factory.cpp")
             add_includedirs("apps/desktop/src/platform/windows",
                 "apps/desktop/src/platform/windows/service",
                 "apps/desktop/src/platform/windows/input/mouse",
                 "apps/desktop/src/platform/windows/input/keyboard",
+                "apps/desktop/src/platform/windows/input/touch",
                 "apps/desktop/src/platform/windows/input")
             add_syslinks("Wtsapi32", {public = true})
         elseif is_os("macosx") then
@@ -619,10 +640,12 @@ function setup_targets()
     if not is_config("CROSSDESK_PORTABLE", true) then
         target("crossdesk_updater")
             set_kind("binary")
+            set_basename("nextdesk_updater")
             add_deps("updater_core", "single_instance")
             add_packages("nlohmann_json")
             add_files("apps/desktop/src/updater/main.cpp")
             if is_os("windows") then
+                add_rules("crossdesk.windows_brand_icon")
                 add_files("apps/desktop/resources/windows/crossdesk_updater.rc",
                     {defines = windows_resource_defines})
             end
@@ -723,6 +746,7 @@ function setup_targets()
             add_files("apps/desktop/src/platform/windows/gui/tray/win_tray.cpp",
                 "apps/desktop/src/platform/windows/gui/slint_backend.cpp",
                 "apps/desktop/src/platform/windows/gui/window_icons.cpp",
+                "apps/desktop/src/platform/windows/gui/window_corners.cpp",
                 "apps/desktop/src/platform/windows/gui/window_taskbar.cpp",
                 "apps/desktop/src/platform/windows/gui/session_end_observer.cpp",
                 "apps/desktop/src/platform/windows/gui/slint_renderer_probe.cpp",
@@ -781,6 +805,7 @@ function setup_targets()
 
         target("crossdesk_service")
             set_kind("binary")
+            set_basename("nextdesk_service")
             add_packages("nlohmann_json")
             add_includedirs("libs/wire/include")
             add_deps("rd_log", "path_manager", "windows_unattended_config")
@@ -795,15 +820,18 @@ function setup_targets()
 
         target("crossdesk_session_helper")
             set_kind("binary")
+            set_basename("nextdesk_session_helper")
               add_deps("crossdesk_privacy_cursor_helper", {inherit = false})
               add_deps("wgc_plugin", {inherit = false})
             add_packages("libyuv", "nlohmann_json")
             add_deps("rd_log", "path_manager")
-            add_links("Advapi32", "User32", "Wtsapi32", "Gdi32", "Setupapi",
+            add_links("Advapi32", "User32", "Wtsapi32", "Gdi32", "Setupapi", "Cfgmgr32",
                   "d3d11", "dxgi", "RuntimeObject")
             add_files("apps/desktop/src/platform/windows/service/session_helper_main.cpp")
               add_files("apps/desktop/src/platform/windows/privacy/privacy_cursor_guard.cpp")
             add_files("apps/desktop/src/platform/windows/virtual_display/usbmmidd_virtual_display.cpp")
+            add_files("apps/desktop/src/platform/windows/virtual_display/vdd_client.cpp")
+            add_rules("crossdesk.windows_brand_icon")
             add_files("apps/desktop/resources/windows/crossdesk_session_helper.rc",
                 {defines = windows_resource_defines})
             add_includedirs("apps/desktop/src/common",
@@ -818,6 +846,7 @@ function setup_targets()
 
     target("crossdesk")
         set_kind("binary")
+        set_basename("nextdesk")
         add_deps("rd_log", "desktop_common", "gui", "single_instance")
         if not is_config("CROSSDESK_PORTABLE", true) then
             add_deps("crossdesk_updater", {inherit = false})
@@ -833,10 +862,11 @@ function setup_targets()
                 "apps/desktop/src/platform/windows/screen_capturer")
             add_links("Advapi32", "Wtsapi32", "Ole32", "Userenv")
             add_deps("wgc_plugin", "crossdesk_service", "crossdesk_session_helper")
+            add_rules("crossdesk.windows_brand_icon")
             add_files(crossdesk_windows_resource, {defines = windows_resource_defines})
         elseif is_os("linux") then
             add_files("apps/desktop/src/platform/linux/headless/headless_session.cpp")
         end
         add_rules("crossdesk.slint_runtime")
-        after_build(copy_usbmmidd_package)
+        after_build(copy_vdd_package)
 end

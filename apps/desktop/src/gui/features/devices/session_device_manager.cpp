@@ -20,6 +20,7 @@
 #include "runtime/gui_runtime.h"
 #include "speaker_capturer_factory.h"
 #if defined(__linux__) && !defined(__OHOS__)
+#include "platform/linux/common/wayland_portal_shared.h"
 #include "platform/linux/screen_capturer/screen_capturer_linux.h"
 #endif
 #ifdef _WIN32
@@ -162,6 +163,15 @@ int SessionDeviceManager::EnsureCaptureReady() {
   return screen_capturer_ ? 0 : InitializeScreenCapturer();
 }
 
+int SessionDeviceManager::MaxCaptureFrameRate() {
+#ifdef __OHOS__
+  // The Harmony capture wrapper currently configures AVScreenCapture up to 60 fps.
+  return 60;
+#else
+  return kVideoFrameRates.back();
+#endif
+}
+
 int SessionDeviceManager::InitializeScreenCapturer() {
 #ifdef __APPLE__
   if (!owner_.EnsureMacScreenRecordingPermission()) {
@@ -184,10 +194,9 @@ int SessionDeviceManager::InitializeScreenCapturer() {
   last_frame_time_ = {};
   next_frame_deadline_ = {};
   ResetCaptureMetrics();
-  // Keep the shared source ready for either live rate. MiniRTC admits 30/60
-  // frames independently per viewer, so switching never restarts native
-  // capture.
-  const int fps = 60;
+  // MiniRTC admits frames independently per viewer, so changing a session's
+  // rate does not restart the shared capture source.
+  const int fps = MaxCaptureFrameRate();
   LOG_INFO("Init screen capturer with {} fps", fps);
   SetDisplayInfoList({});
   registered_display_stream_count_ = 0;
@@ -483,7 +492,8 @@ int SessionDeviceManager::StartMouseController() {
 
 #if (defined(__linux__) && !defined(__OHOS__)) && !defined(__APPLE__)
   if (IsWaylandSession()) {
-    if (!screen_capturer_) {
+    if (!HasSharedWaylandPortalDevice(WaylandPortalDevice::kPointer) ||
+        !screen_capturer_) {
       return 1;
     }
     const auto latest_display_info = screen_capturer_->GetDisplayInfoList();
@@ -729,10 +739,16 @@ void SessionDeviceManager::UpdateInteractions() {
     // The Windows service owns capture for mirrored (non-LAN) controllers.
     std::erase_if(controllers, [](const auto& id) { return id.rfind("lan/", 0) != 0; });
   }
-  bool capture_needed = !controllers.empty();
+  const bool capture_needed = !controllers.empty();
 #if defined(__linux__) && !defined(__OHOS__)
-  // Preserve a running Wayland portal across reconnects.
-  capture_needed = capture_needed || (owner_.screen_capturer_is_started_ && IsWaylandSession());
+  if (owner_.screen_capturer_is_started_ &&
+      static_cast<ScreenCapturerLinux*>(screen_capturer_)->WaylandCaptureFinished()) {
+    StopScreenCapturer();
+    // A cancellation/revocation is not a transient error. Do not open a new
+    // prompt every tick while the same controller is connected.
+    next_capture_start_retry_ = std::chrono::steady_clock::time_point::max();
+    LOG_WARN("Wayland sharing stopped; reconnect to request sharing again");
+  }
 #endif
   if (capture_needed && !owner_.screen_capturer_is_started_) {
     const auto now = std::chrono::steady_clock::now();
@@ -742,26 +758,78 @@ void SessionDeviceManager::UpdateInteractions() {
       if (StartScreenCapturer() == 0) {
         owner_.screen_capturer_is_started_ = true;
         next_capture_start_retry_ = {};
+#if defined(__linux__) && !defined(__OHOS__)
+      } else if (IsWaylandSession()) {
+        next_capture_start_retry_ = std::chrono::steady_clock::time_point::max();
+#endif
       }
     }
   } else if (!capture_needed && owner_.screen_capturer_is_started_) {
+#if defined(__linux__) && !defined(__OHOS__)
+    if (IsWaylandSession()) {
+      ReleaseRemoteMouseButtons();
+      owner_.keyboard_.ReleaseAllRemotePressedKeys("wayland_capture_stopped");
+    }
+#endif
     StopScreenCapturer();
   }
   if (!capture_needed) next_capture_start_retry_ = {};
   screen_sharing_power_.SetSharing(!controllers.empty() && owner_.screen_capturer_is_started_);
 
 #if defined(__linux__) && !defined(__OHOS__)
+  auto* linux_capture = static_cast<ScreenCapturerLinux*>(screen_capturer_);
   if (owner_.screen_capturer_is_started_) {
-    auto* linux_capture = static_cast<ScreenCapturerLinux*>(screen_capturer_);
     linux_capture->SetX11VideoWanted(owner_.preview_subscriptions_.WantsVideo(controllers));
+  }
+  auto sharing = WaylandSharingState::kUnknown;
+  if (capture_needed && IsWaylandSession() &&
+      (!linux_capture || linux_capture->UsesWaylandPortal())) {
+    if (next_capture_start_retry_ == std::chrono::steady_clock::time_point::max()) {
+      sharing = WaylandSharingState::kStopped;
+    } else if (!owner_.screen_capturer_is_started_ || !linux_capture ||
+               !linux_capture->WaylandCaptureReady()) {
+      sharing = WaylandSharingState::kPending;
+    } else {
+      const bool pointer = HasSharedWaylandPortalDevice(WaylandPortalDevice::kPointer);
+      const bool keyboard = HasSharedWaylandPortalDevice(WaylandPortalDevice::kKeyboard);
+      sharing = pointer && keyboard ? WaylandSharingState::kActive
+                : pointer || keyboard ? WaylandSharingState::kLimited
+                                      : WaylandSharingState::kViewOnly;
+    }
+  }
+  if (wayland_sharing_state_.exchange(sharing) != sharing) {
+    for (const auto& id : controllers) {
+      if (owner_.IsAuthorizedController(id)) owner_.AnnounceHostCapabilities(id);
+    }
   }
 #endif
 
-  if (owner_.start_mouse_controller_ && !owner_.mouse_controller_is_started_) {
+  bool want_mouse = owner_.start_mouse_controller_;
+#if defined(__linux__) && !defined(__OHOS__)
+  if (IsWaylandSession()) {
+    want_mouse = want_mouse && capture_needed &&
+                 HasSharedWaylandPortalDevice(WaylandPortalDevice::kPointer);
+    if (!want_mouse && owner_.mouse_controller_is_started_ &&
+        !HasSharedWaylandPortalDevice(WaylandPortalDevice::kPointer)) {
+      // The compositor has already closed the virtual device. Stale releases
+      // must not retain the old mouse controller into the next session.
+      StopMouseController(true);
+      owner_.mouse_controller_is_started_ = false;
+    }
+  }
+#endif
+  if (want_mouse && !owner_.mouse_controller_is_started_) {
     if (StartMouseController() == 0) {
       owner_.mouse_controller_is_started_ = true;
+      // The connection callback can advertise capabilities before input starts.
+      // Publish the actual touch capability once the controller is ready.
+      if (SupportsTouchInput()) {
+        for (const auto& id : owner_.ConnectedControllers()) {
+          if (owner_.IsAuthorizedController(id)) owner_.AnnounceHostCapabilities(id);
+        }
+      }
     }
-  } else if (!owner_.start_mouse_controller_ &&
+  } else if (!want_mouse &&
              owner_.mouse_controller_is_started_) {
     if (StopMouseController() == 0) owner_.mouse_controller_is_started_ = false;
   }
@@ -860,6 +928,25 @@ bool SessionDeviceManager::SendMouseCommand(const RemoteAction &action,
   return false;
 }
 
+bool SessionDeviceManager::SendTouchCommand(const RemoteAction &action,
+                                            int selected_display) {
+  std::lock_guard lock(mouse_controller_mutex_);
+  if (mouse_controller_) {
+    return mouse_controller_->SendTouchCommand(action, selected_display) == 0;
+  }
+  return false;
+}
+
+void SessionDeviceManager::ReleaseRemoteTouchPoints() {
+  std::lock_guard lock(mouse_controller_mutex_);
+  if (mouse_controller_) mouse_controller_->ReleaseTouchPoints();
+}
+
+bool SessionDeviceManager::SupportsTouchInput() {
+  std::lock_guard lock(mouse_controller_mutex_);
+  return mouse_controller_ && mouse_controller_->SupportsTouchInput();
+}
+
 int SessionDeviceManager::SwitchDisplay(int display_id) {
   if (!screen_capturer_) return -1;
   const int ret = screen_capturer_->SwitchTo(display_id);
@@ -893,10 +980,19 @@ std::vector<HostDisplay> SessionDeviceManager::host_display_list() const {
   std::vector<HostDisplay> displays;
   displays.reserve(display_info_list_.size());
   for (const auto &display : display_info_list_) {
-    displays.push_back({display.name, display.left, display.top, display.right,
+    // Controllers render this string in their display picker, and "DISPLAY1"
+    // tells a user nothing: send the panel name when one is known.
+    displays.push_back({display.friendly_name.empty() ? display.name
+                                                     : display.friendly_name,
+                        display.left, display.top, display.right,
                         display.bottom});
   }
   return displays;
+}
+
+bool SessionDeviceManager::SetCaptureDisplayRefreshRate(int hz) {
+  if (!screen_capturer_) return false;
+  return screen_capturer_->SetCaptureDisplayRefreshRate(hz);
 }
 
 void SessionDeviceManager::DestroyDevices() {

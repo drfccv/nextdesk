@@ -10,8 +10,9 @@
 #include <filesystem>
 #include <map>
 #include <mutex>
+#include <optional>
 
-#include <display_resolution.h>
+#include <remote_action.h>
 
 namespace crossdesk {
 
@@ -22,10 +23,17 @@ public:
   bool Remember(const std::string &device,
                 const DisplayResolutionPreference &preference);
 
+  std::optional<VideoSettings> GetVideoSettings(const std::string &device) const;
+  bool RememberVideoSettings(const std::string &device, const VideoSettings &settings);
+
 private:
+  using Resolutions = std::map<std::string, std::vector<DisplayResolutionPreference>>;
+  using VideoPreferences = std::map<std::string, VideoSettings>;
+  bool Write(const Resolutions &devices, const VideoPreferences &video_preferences) const;
   mutable std::mutex mutex_;
   std::filesystem::path path_;
-  std::map<std::string, std::vector<DisplayResolutionPreference>> devices_;
+  Resolutions devices_;
+  VideoPreferences video_preferences_;
 };
 
 } // namespace crossdesk

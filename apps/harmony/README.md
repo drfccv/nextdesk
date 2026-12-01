@@ -69,7 +69,9 @@ python3 apps/harmony/scripts/build.py --mobile --hap-only
 | PC | `apps/harmony/.native/slint-poc/desktop-project` |
 | 手机 / 平板 | `apps/harmony/.native/mobile-project` |
 
-HAP 均位于对应工程的 `entry/build/default/outputs/default/entry-default-unsigned.hap`。PC 的 `slint-poc` 缓存名保留以复用现有 Rust 构建缓存，源码中已没有验证程序。PC 与手机 / 平板共用 `AppScope/app.json5` 和应用名称资源，包名统一为 `com.chunkdash.crossdesk`，名称统一为 **CrossDesk**。旧 PC 验证包 `cn.crossdesk.slintdesktop` 与新包属于不同应用，已有数据不会自动迁移。
+HAP 均位于对应工程的 `entry/build/default/outputs/default/entry-default-unsigned.hap`。PC 的 `slint-poc` 缓存名保留以复用现有 Rust 构建缓存，源码中已没有验证程序。PC 与手机 / 平板共用 `AppScope/app.json5` 和应用名称资源，包名统一为 `com.drfccv.nextdesk`，名称统一为 **NextDesk**。旧 PC 验证包 `cn.crossdesk.slintdesktop` 与新包属于不同应用，已有数据不会自动迁移。
+
+手机和平板构建默认使用 `arm64-v8a`。使用 `python3 apps/harmony/scripts/build.py --mobile --abi all` 可同时打包 `arm64-v8a` 和 `x86_64`，直接在 DevEco 打开生成的 `.native/mobile-project` 即可切换真机和模拟器。每个 ABI 都包含对应的 ArkTS 桥接库和原生核心。
 
 使用 DevEco 打开生成工程进行调试和签名。请修改本目录源码后重新执行脚本；生成工程不是源码入口。移动端构建会重新生成源码与库目录；PC 首次从旧构建迁移时会清除旧桥接目标的产物。两端打包后均检查实际 HAP 的设备类型、权限、ArkTS、ARM64 库、SONAME 和依赖，拒绝混入已移除入口的库。
 

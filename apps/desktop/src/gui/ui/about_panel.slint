@@ -19,6 +19,9 @@ export struct AboutComponent {
 }
 
 export global AboutStrings {
+    in-out property <string> title: "About NextDesk";
+    in-out property <string> fork-summary: "NextDesk is a modified build of CrossDesk, licensed under GPL-3.0-only and provided without warranty to the extent permitted by law.";
+    in-out property <string> local-build: "This local build contains unpublished changes. The commit shown identifies the base revision.";
     out property <string> software-license: GalleryStrings.texts[130];
     out property <string> components: GalleryStrings.texts[131];
     out property <string> source: GalleryStrings.texts[132];
@@ -128,6 +131,7 @@ export component AboutPanel inherits SettingsDialog {
     in property <[AboutComponent]> components;
     in property <int> openfec-index: -1;
     in property <string> revision;
+    in property <bool> source-modified;
     in property <string> source-url;
     in property <string> build-url;
     private property <AboutComponent> selected: root.components[root.component-index];
@@ -189,7 +193,7 @@ export component AboutPanel inherits SettingsDialog {
             if root.page == AboutPage.component: VerticalLayout {
                 padding: 0px; spacing: 12px;
                 Text { text: root.selected.version + " · " + root.selected.license; color: WorkbenchStyle.muted; font-size: 12px; wrap: word-wrap; }
-                AboutNavigationRow {
+                if root.selected.source-url != "": AboutNavigationRow {
                     title: AboutStrings.view-source; external: true;
                     clicked => { root.open-link(root.selected.source-url); }
                 }
@@ -210,14 +214,14 @@ export component AboutPanel inherits SettingsDialog {
                         : GalleryStrings.texts[142];
                     color: WorkbenchStyle.text; font-size: 13px; wrap: word-wrap;
                 }
-                AboutNavigationRow { title: AboutStrings.view-source; external: true; clicked => { root.open-link(root.source-url); } }
-                AboutNavigationRow {
+                if root.source-modified: Text {
+                    text: AboutStrings.local-build;
+                    color: WorkbenchStyle.muted; font-size: 13px; wrap: word-wrap;
+                }
+                if root.source-url != "": AboutNavigationRow { title: AboutStrings.view-source; external: true; clicked => { root.open-link(root.source-url); } }
+                if root.build-url != "": AboutNavigationRow {
                     title: GalleryStrings.texts[143]; external: true;
                     clicked => { root.open-link(root.build-url); }
-                }
-                AboutNavigationRow {
-                    title: GalleryStrings.texts[144]; external: true;
-                    clicked => { root.open-link("https://crossdesk.cn"); }
                 }
             }
         }

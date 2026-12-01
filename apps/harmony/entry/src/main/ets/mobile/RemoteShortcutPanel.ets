@@ -45,7 +45,7 @@ export struct RemoteShortcutPanel {
             }, (item: RemoteShortcut) => item.id)
           }
         }.width('100%')
-      }.width('100%').layoutWeight(1)
+      }.width('100%').layoutWeight(1).edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
       Row() {
         Button('‹').width(40).height(36).enabled(this.page > 0).accessibilityText(tr('上一页')).onClick(() => this.page--)
         Text(`${this.page + 1}/${Math.max(1, Math.ceil(this.filtered().length / 6))}`).fontSize(11).width(38).textAlign(TextAlign.Center)
@@ -59,6 +59,7 @@ export struct RemoteShortcutPanel {
 
 @Component
 export struct RemoteShortcutManager {
+  @Prop pageDuration: number = 300;
   store?: RemoteShortcuts;
   platform: string = 'unknown';
   close: () => void = () => {};
@@ -124,38 +125,43 @@ export struct RemoteShortcutManager {
       }.width('100%')
       Text(tr('本地编辑，输入不会发送到远端')).fontSize(12).fontColor(MobileTheme.secondary)
       if (this.error) { Text(this.error).fontSize(13).fontColor(MobileTheme.red) }
-      Scroll() {
-        Column({ space: 12 }) {
-          if (this.editing) {
-            TextInput({ placeholder: tr('名称'), text: this.name }).maxLength(64).onChange((value: string) => this.name = value)
-            Text(tr('适用远端')).width('100%').fontSize(13)
-            Select(RemoteShortcuts.platforms.map((os: string): SelectOption => ({ value: RemoteShortcuts.platformName(os) })))
-              .selected(RemoteShortcuts.platforms.indexOf(this.target)).value(RemoteShortcuts.platformName(this.target))
-              .width('100%').onSelect((index: number) => this.target = RemoteShortcuts.platforms[index])
-            Text(tr('主按键')).width('100%').fontSize(13)
-            Select(RemoteShortcuts.keys().map((key: number): SelectOption => ({ value: RemoteShortcuts.keyName(key, this.target) })))
-              .selected(RemoteShortcuts.keys().indexOf(this.mainKey)).value(RemoteShortcuts.keyName(this.mainKey, this.target))
-              .width('100%').onSelect((index: number) => this.mainKey = RemoteShortcuts.keys()[index])
-            Text(tr('修饰键')).width('100%').fontSize(13)
-            Row({ space: 6 }) {
-              ForEach(RemoteShortcuts.modifiers, (key: number) => {
-                Button(RemoteShortcuts.modifierName(key, this.target)).layoutWeight(1).height(44)
-                  .backgroundColor(this.modifiers.includes(key) ? MobileTheme.blue : MobileTheme.secondary)
-                  .accessibilitySelected(this.modifiers.includes(key)).onClick(() => this.modifiers = this.modifiers.includes(key) ? this.modifiers.filter((value: number) => value !== key) : RemoteShortcuts.normalize(this.modifiers.concat([key])))
-              }, (key: number) => `${key}-${this.target}`)
-            }.width('100%')
-            Text(`${tr('发送组合')}: ${new RemoteShortcut('', '', this.target, 'mine', this.mainKey, this.modifiers).chord()}`).fontSize(16).padding(12)
-            Row() {
-              Text(tr('固定到键盘上方')).layoutWeight(1).fontSize(14)
-              Toggle({ type: ToggleType.Switch, isOn: this.pin }).onChange((value: boolean) => this.pin = value)
-            }.width('100%')
-          } else {
-            Text(`${RemoteShortcuts.platformName(this.platform)} · ${tr('键盘上方常用栏')} (${this.pinned.length}/8)`).fontSize(14).width('100%')
-            ForEach(this.pinned, (item: RemoteShortcut) => { this.Item(item, true) }, (item: RemoteShortcut) => item.id)
-            Text(tr('快捷键')).fontSize(14).width('100%')
-            ForEach(this.items, (item: RemoteShortcut) => { this.Item(item, false) }, (item: RemoteShortcut) => item.id)
-          }
-        }.width('100%').padding({ bottom: 24 })
+      Stack() {
+        ForEach([this.editing ? 'editor' : 'list'], (screen: string) => {
+          Scroll() {
+            Column({ space: 12 }) {
+              if (screen === 'editor') {
+                TextInput({ placeholder: tr('名称'), text: this.name }).maxLength(64).onChange((value: string) => this.name = value)
+                Text(tr('适用远端')).width('100%').fontSize(13)
+                Select(RemoteShortcuts.platforms.map((os: string): SelectOption => ({ value: RemoteShortcuts.platformName(os) })))
+                  .selected(RemoteShortcuts.platforms.indexOf(this.target)).value(RemoteShortcuts.platformName(this.target))
+                  .width('100%').onSelect((index: number) => this.target = RemoteShortcuts.platforms[index])
+                Text(tr('主按键')).width('100%').fontSize(13)
+                Select(RemoteShortcuts.keys().map((key: number): SelectOption => ({ value: RemoteShortcuts.keyName(key, this.target) })))
+                  .selected(RemoteShortcuts.keys().indexOf(this.mainKey)).value(RemoteShortcuts.keyName(this.mainKey, this.target))
+                  .width('100%').onSelect((index: number) => this.mainKey = RemoteShortcuts.keys()[index])
+                Text(tr('修饰键')).width('100%').fontSize(13)
+                Row({ space: 6 }) {
+                  ForEach(RemoteShortcuts.modifiers, (key: number) => {
+                    Button(RemoteShortcuts.modifierName(key, this.target)).layoutWeight(1).height(44)
+                      .backgroundColor(this.modifiers.includes(key) ? MobileTheme.blue : MobileTheme.secondary)
+                      .accessibilitySelected(this.modifiers.includes(key)).onClick(() => this.modifiers = this.modifiers.includes(key) ? this.modifiers.filter((value: number) => value !== key) : RemoteShortcuts.normalize(this.modifiers.concat([key])))
+                  }, (key: number) => `${key}-${this.target}`)
+                }.width('100%')
+                Text(`${tr('发送组合')}: ${new RemoteShortcut('', '', this.target, 'mine', this.mainKey, this.modifiers).chord()}`).fontSize(16).padding(12)
+                Row() {
+                  Text(tr('固定到键盘上方')).layoutWeight(1).fontSize(14)
+                  Toggle({ type: ToggleType.Switch, isOn: this.pin }).onChange((value: boolean) => this.pin = value)
+                }.width('100%')
+              } else {
+                Text(`${RemoteShortcuts.platformName(this.platform)} · ${tr('键盘上方常用栏')} (${this.pinned.length}/8)`).fontSize(14).width('100%')
+                ForEach(this.pinned, (item: RemoteShortcut) => { this.Item(item, true) }, (item: RemoteShortcut) => item.id)
+                Text(tr('快捷键')).fontSize(14).width('100%')
+                ForEach(this.items, (item: RemoteShortcut) => { this.Item(item, false) }, (item: RemoteShortcut) => item.id)
+              }
+            }.width('100%').padding({ bottom: 24 })
+          }.width('100%').height('100%').edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
+            .transition(TransitionEffect.OPACITY.animation({ duration: this.pageDuration, curve: Curve.EaseInOut }))
+        }, (screen: string) => screen)
       }.layoutWeight(1).width('100%')
     }.padding(16).width('100%').height('100%').backgroundColor(MobileTheme.background)
       .onKeyEvent((event: KeyEvent) => { if (event.keyCode === 2 && event.type === KeyType.Down) { if (this.editing) this.editing = false; else this.close(); return true; } return false; })

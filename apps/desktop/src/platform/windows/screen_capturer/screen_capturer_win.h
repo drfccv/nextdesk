@@ -55,6 +55,8 @@ class ScreenCapturerWin : public ScreenCapturer {
 
   std::vector<DisplayInfo> GetDisplayInfoList() override;
   int GetCurrentMonitorIndex() const override;
+  // Matches the virtual display's refresh rate to the controller's frame rate.
+  bool SetCaptureDisplayRefreshRate(int hz) override;
   bool OwnsNativeCursor() const { return native_cursor_owned_.load(); }
   void SetNativeCursorPolicy(bool default_enabled, bool current_enabled) {
     native_cursor_default_.store(default_enabled);
@@ -75,6 +77,9 @@ class ScreenCapturerWin : public ScreenCapturer {
   std::mutex impl_mutex_;
   bool unattended_host_ = false;
   bool PrepareUnattendedDisplay();
+  // The driver may come up at 30 Hz; the encoder cannot send more than the
+  // panel is timed at, so lift it to 60 once the monitor is ours.
+  void NormalizeVirtualDisplayRefresh();
   void UpdateNativeCursor(ScreenCapturer* backend);
   void ReleaseNativeCursor();
   std::unique_ptr<PrivacyCursorGuard> native_cursor_guard_;

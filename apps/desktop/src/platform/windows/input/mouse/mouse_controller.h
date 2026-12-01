@@ -15,6 +15,7 @@
 
 #include "device_controller.h"
 #include "display_info.h"
+#include "touch/windows_touch_controller.h"
 
 namespace crossdesk {
 
@@ -30,11 +31,18 @@ class PlatformMouseController final : public MouseController {
   void UpdateDisplayInfoList(
       const std::vector<DisplayInfo>& display_info_list) override;
   unsigned ReleasePressedButtons(unsigned mask = 7) override;
+  bool SupportsTouchInput() const override { return touch_supported_; }
+  int SendTouchCommand(RemoteAction remote_action,
+                       int display_index) override;
+  void ReleaseTouchPoints() override;
 
  private:
   std::vector<DisplayInfo> display_info_list_;
   std::mutex display_info_mutex_;
   std::atomic<unsigned> pressed_buttons_{0};
+  PlatformTouchController touch_controller_;
+  // Probed once: the capability is a build/runtime property, not per session.
+  const bool touch_supported_ = PlatformTouchController::TouchInjectionSupported();
 };
 }  // namespace crossdesk
 #endif

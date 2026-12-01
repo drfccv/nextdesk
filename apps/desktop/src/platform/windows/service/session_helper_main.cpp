@@ -40,6 +40,7 @@
 #include "shared_capture_configuration.h"
 #include "usbmmidd_policy.h"
 #include "usbmmidd_virtual_display.h"
+#include "vdd_client.h"
 #include "windows_cursor_state.h"
 #include "cursor_draw.h"
 #include "dxgi_cursor_state.h"
@@ -142,7 +143,7 @@ struct IpcSecurityAttributes {
 void InitializeHelperLogger() {
   static std::once_flag once_flag;
   std::call_once(once_flag, []() {
-    crossdesk::PathManager path_manager("CrossDesk");
+    crossdesk::PathManager path_manager("NextDesk");
     const auto initialize = [&](const std::filesystem::path& log_path) {
       if (log_path.empty() || !path_manager.CreateDirectories(log_path)) return false;
       try {
@@ -158,7 +159,7 @@ void InitializeHelperLogger() {
     if (initialize(path_manager.GetLogPath() / "session_helper")) return;
     // The ordinary session helper uses the user's token. A portable helper
     // installed in Program Files cannot append to a SYSTEM-owned capture log.
-    if (initialize(crossdesk::platform::GetLogPath("CrossDesk") /
+    if (initialize(crossdesk::platform::GetLogPath("NextDesk") /
                    "session_helper")) return;
     InitLogger("logs/session_helper");
   });
@@ -495,7 +496,7 @@ struct VirtualDisplayJobState {
 // The helper pipe grants read/write to every authenticated user so that the
 // GUI can poll status without elevation. Plug/unplug install a driver and
 // change the interactive desktop's topology as SYSTEM, so those commands are
-// accepted only from a CrossDesk executable in this helper's own directory.
+// accepted only from a NextDesk executable in this helper's own directory.
 bool IsTrustedVirtualDisplayClient(HANDLE pipe) {
   ULONG client_pid = 0;
   if (!GetNamedPipeClientProcessId(pipe, &client_pid)) return false;
@@ -514,7 +515,8 @@ bool IsTrustedVirtualDisplayClient(HANDLE pipe) {
   if (own_length == 0 || own_length >= MAX_PATH) return false;
   std::error_code ignored;
   const std::filesystem::path client(image);
-  if (_wcsicmp(client.filename().c_str(), L"CrossDesk.exe") != 0) return false;
+  if (_wcsicmp(client.filename().c_str(), L"NextDesk.exe") != 0 &&
+      _wcsicmp(client.filename().c_str(), L"CrossDesk.exe") != 0) return false;
   const std::filesystem::path client_directory =
       std::filesystem::weakly_canonical(client.parent_path(), ignored);
   const std::filesystem::path own_directory = std::filesystem::weakly_canonical(
@@ -522,14 +524,45 @@ bool IsTrustedVirtualDisplayClient(HANDLE pipe) {
   return _wcsicmp(client_directory.c_str(), own_directory.c_str()) == 0;
 }
 
+// Builds the driver configuration for one requested mode. The driver lists a
+// mode set once per node start, so the requested size comes first and the usual
+// headless sizes follow as fallbacks.
+crossdesk::VddConfig BuildVddConfig(const crossdesk::VirtualDisplayMode& mode) {
+  crossdesk::VddConfig config;
+  config.monitor_count = 1;
+  config.global_refresh_rates = {60.0, 120.0};
+  const crossdesk::VddMode candidates[] = {
+      {mode.width, mode.height, 60.0},
+      {1920, 1080, 60.0},
+      {2560, 1440, 60.0},
+      {1280, 720, 60.0},
+      {1024, 768, 60.0},
+  };
+  for (const auto& candidate : candidates) {
+    if (candidate.width <= 0 || candidate.height <= 0) continue;
+    bool seen = false;
+    for (const auto& existing : config.resolutions) {
+      if (existing.width == candidate.width &&
+          existing.height == candidate.height) {
+        seen = true;
+        break;
+      }
+    }
+    if (!seen) config.resolutions.push_back(candidate);
+  }
+  return config;
+}
+
 std::string BuildVirtualDisplayStatusResponse(VirtualDisplayJobState* job) {
-  const crossdesk::UsbmmiddStatus status = crossdesk::QueryUsbmmiddStatus();
+  // The helper drives the Virtual Display Driver now; usbmmidd is only removed
+  // as a legacy leftover.
+  const bool available = crossdesk::VddClient::Available();
   Json json;
   json["ok"] = true;
-  json["package_available"] = status.package_available;
-  json["package_directory"] = status.package_directory;
-  json["driver_installed"] = status.driver_installed;
-  json["plugged_monitors"] = status.plugged_monitors;
+  json["package_available"] = available;
+  json["package_directory"] = std::string();
+  json["driver_installed"] = available;
+  json["plugged_monitors"] = crossdesk::VddClient::ConfiguredMonitorCount();
   std::lock_guard<std::mutex> lock(job->mutex);
   json["busy"] = job->busy;
   json["last_action"] = job->last_action;
@@ -599,12 +632,7 @@ std::string HandleVirtualDisplayCommand(const std::string& command,
       }
     }
     return StartVirtualDisplayJob(job, "unplug", [job](std::string* error) {
-      int count = 0;
-      {
-        std::lock_guard<std::mutex> lock(job->mutex);
-        count = job->plugged_by_helper;
-      }
-      if (!crossdesk::ReleaseUsbmmiddDisplays(count, error)) return false;
+      if (!crossdesk::VddClient::RemoveMonitors(error)) return false;
       std::lock_guard<std::mutex> lock(job->mutex);
       job->plugged_by_helper = 0;
       return true;
@@ -620,7 +648,9 @@ std::string HandleVirtualDisplayCommand(const std::string& command,
         job->unplug_queued = false;
       }
       int plugged = 0;
-      const bool ok = crossdesk::ProvisionUsbmmiddDisplay(mode, &plugged, error);
+      const crossdesk::VddConfig config = BuildVddConfig(mode);
+      const bool ok = crossdesk::VddClient::Configure(config, error);
+      if (ok) plugged = 1;
       int to_release = 0;
       {
         std::lock_guard<std::mutex> lock(job->mutex);
@@ -635,7 +665,7 @@ std::string HandleVirtualDisplayCommand(const std::string& command,
                  "for an unplug queued during the plug",
                  to_release);
         std::string release_error;
-        if (crossdesk::ReleaseUsbmmiddDisplays(to_release, &release_error)) {
+        if (crossdesk::VddClient::RemoveMonitors(&release_error)) {
           std::lock_guard<std::mutex> lock(job->mutex);
           job->plugged_by_helper = 0;
         } else {
@@ -2202,7 +2232,7 @@ void SecureInputHelperIpcServerLoop(HANDLE stop_event, DWORD session_id) {
 }
 
 void PrintUsage() {
-  std::cout << "CrossDesk session helper\n"
+  std::cout << "NextDesk session helper\n"
             << "  --session-helper             Run helper loop\n"
             << "  --secure-input-helper        Run Winlogon input helper\n"
             << "  --session-id <id>            Expected target session id\n"

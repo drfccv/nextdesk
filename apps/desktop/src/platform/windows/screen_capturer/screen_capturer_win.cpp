@@ -21,6 +21,7 @@
 #include "captured_cursor_state.h"
 #include "capture_backend_policy.h"
 #include "display_presence.h"
+#include "../virtual_display/vdd_identity.h"
 #include "display_label.h"
 #include "virtual_display_binding.h"
 #include "dxgi_cursor_state.h"
@@ -252,7 +253,7 @@ SecureDesktopServiceStatus ReadSecureDesktopServiceStatus() {
   SecureDesktopServiceStatus status;
   std::vector<uint8_t> response;
   DWORD error_code = 0;
-  if (!QueryNamedPipeWithDeadline(kCrossDeskServicePipeName, "status",
+  if (!QueryNamedPipeWithDeadline(kNextDeskServicePipeName, "status",
                                   kSecureDesktopStatusPipeTimeoutMs, &response,
                                   &status.error, &error_code)) {
     status.error_code = error_code;
@@ -425,6 +426,8 @@ void ScreenCapturerWin::UpdateNativeCursor(ScreenCapturer* backend) {
 }
 
 bool ScreenCapturerWin::PrepareUnattendedDisplay() {
+  // The virtual display only exists while the host has no usable screen, so a
+  // machine with a monitor attached keeps its own desktop untouched.
   if (virtual_display_.active() || DetectHeadlessDesktop()) {
     physical_mode_recovery_pending_ = true;
     physical_mode_restore_attempts_ = 0;
@@ -444,6 +447,7 @@ bool ScreenCapturerWin::PrepareUnattendedDisplay() {
     LOG_WARN("Cannot prepare unattended capture display: {}", error);
     return false;
   }
+  NormalizeVirtualDisplayRefresh();
   const auto name = GetDisplayLabel(FindUsbmmiddDisplayDeviceName());
   std::lock_guard lock(alias_mutex_);
   replacement_display_name_ = name;
@@ -876,6 +880,7 @@ void ScreenCapturerWin::BeginVirtualDisplayProvisioning() {
     // display target, so the GPU backends and a chosen resolution apply.
     std::string error;
     if (virtual_display_.Acquire(ResolveVirtualDisplayMode(false), &error)) {
+      NormalizeVirtualDisplayRefresh();
       virtual_display_ready_.store(true, std::memory_order_release);
     } else if (error != "cancelled") {
       LOG_WARN("Windows capturer: no usbmmidd virtual display ({}); "
@@ -998,6 +1003,124 @@ std::vector<DisplayInfo> ScreenCapturerWin::GetDisplayInfoList() {
 
 int ScreenCapturerWin::GetCurrentMonitorIndex() const {
   return monitor_index_.load(std::memory_order_relaxed);
+}
+
+void ScreenCapturerWin::NormalizeVirtualDisplayRefresh() {
+  const std::wstring device = FindUsbmmiddDisplayDeviceName();
+  if (device.empty()) return;
+  if (!IsVddDisplayDevice(device)) {
+    LOG_INFO("Virtual display: '{}' is not the bundled driver, refresh left as is",
+             WideToUtf8(device));
+    return;
+  }
+  DEVMODEW current{};
+  current.dmSize = sizeof(current);
+  if (!EnumDisplaySettingsExW(device.c_str(), ENUM_CURRENT_SETTINGS, &current, 0)) {
+    return;
+  }
+  if (current.dmDisplayFrequency >= 60) return;
+  DEVMODEW desired = current;
+  desired.dmDisplayFrequency = 60;
+  desired.dmFields |= DM_DISPLAYFREQUENCY;
+  const LONG result = ChangeDisplaySettingsExW(
+      device.c_str(), &desired, nullptr, CDS_UPDATEREGISTRY, nullptr);
+  if (result == DISP_CHANGE_SUCCESSFUL) {
+    LOG_INFO("Virtual display: lifted default {} Hz to 60 Hz",
+             current.dmDisplayFrequency);
+  } else {
+    LOG_WARN("Virtual display: could not lift {} Hz to 60 Hz (result {})",
+             current.dmDisplayFrequency, result);
+  }
+}
+
+bool ScreenCapturerWin::SetCaptureDisplayRefreshRate(int hz) {  if (hz <= 0) return false;
+  // Retime whichever display is actually being captured, but only when it is the
+  // virtual output: a physical monitor must never be switched behind the user's
+  // back. The panel can also be a virtual one this process did not provision
+  // (for example after a manual "create monitor"), so the driver identity is
+  // what decides, not the provisioner's state.
+  const int index = monitor_index_.load(std::memory_order_relaxed);
+  std::string label;
+  std::string backend_name;
+  {
+    std::lock_guard lock(alias_mutex_);
+    if (index < 0 || index >= static_cast<int>(canonical_displays_.size())) {
+      LOG_INFO("Virtual display: refresh {} Hz ignored, captured index {} is out of range",
+               hz, index);
+      return false;
+    }
+    const auto& display = canonical_displays_[index];
+    label = display.friendly_name.empty() ? display.name : display.friendly_name;
+    backend_name = display.name;
+  }
+  // Another vendor's indirect display ("Todesk Virtual Display Adapter") looks
+  // similar by name, so only our own driver may be retimed.
+  const std::wstring gdi_name = L"\\\\.\\" + std::wstring(backend_name.begin(), backend_name.end());
+  if (!IsVddDisplayDevice(gdi_name) && !IsVddDisplayLabel(label)) {
+    LOG_INFO("Virtual display: refresh {} Hz ignored, captured panel '{}' is not ours",
+             hz, label);
+    return false;
+  }
+  const std::wstring device = FindUsbmmiddDisplayDeviceName();
+  if (device.empty()) {
+    LOG_WARN("Virtual display: refresh {} Hz ignored, device name not found", hz);
+    return false;
+  }
+  DEVMODEW current{};
+  current.dmSize = sizeof(current);
+  if (!EnumDisplaySettingsExW(device.c_str(), ENUM_CURRENT_SETTINGS, &current, 0)) {
+    LOG_WARN("Virtual display: current mode unreadable for refresh {} Hz", hz);
+    return false;
+  }
+  // The list the driver exposes decides what a switch can reach; a 30 fps
+  // request keeps the panel at 60 and lets the encoder throttle.
+  const int target = hz < 60 ? 60 : hz;
+  if (static_cast<int>(current.dmDisplayFrequency) == target) return true;
+  std::vector<DWORD> rates;
+  for (int mode_index = 0;; ++mode_index) {
+    DEVMODEW mode{};
+    mode.dmSize = sizeof(mode);
+    if (!EnumDisplaySettingsExW(device.c_str(), mode_index, &mode, 0)) break;
+    if (mode.dmPelsWidth != current.dmPelsWidth ||
+        mode.dmPelsHeight != current.dmPelsHeight) continue;
+    rates.push_back(mode.dmDisplayFrequency);
+  }
+  DWORD chosen = 0;
+  for (const DWORD rate : rates) {
+    if (static_cast<int>(rate) == target) {
+      chosen = rate;
+      break;
+    }
+  }
+  if (chosen == 0) {
+    for (const DWORD rate : rates) {
+      if (static_cast<int>(rate) >= target && (chosen == 0 || rate < chosen)) {
+        chosen = rate;
+      }
+    }
+  }
+  if (chosen == 0) {
+    std::string available;
+    for (const DWORD rate : rates) {
+      if (!available.empty()) available += ",";
+      available += std::to_string(rate);
+    }
+    LOG_WARN("Virtual display: no refresh >= {} Hz at {}x{} (offered: {})", target,
+             current.dmPelsWidth, current.dmPelsHeight, available);
+    return false;
+  }
+  DEVMODEW desired = current;
+  desired.dmDisplayFrequency = chosen;
+  desired.dmFields |= DM_DISPLAYFREQUENCY;
+  const LONG result = ChangeDisplaySettingsExW(
+      device.c_str(), &desired, nullptr, CDS_UPDATEREGISTRY, nullptr);
+  if (result != DISP_CHANGE_SUCCESSFUL) {
+    LOG_WARN("Virtual display: refresh {} Hz rejected (result {})", chosen, result);
+    return false;
+  }
+  LOG_INFO("Virtual display: refresh rate set to {} Hz (requested {} fps)", chosen,
+           hz);
+  return true;
 }
 
 void ScreenCapturerWin::BuildCanonicalFromImpl() {

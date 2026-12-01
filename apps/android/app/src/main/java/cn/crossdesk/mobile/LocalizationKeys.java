@@ -7,6 +7,7 @@ import java.util.Map;
 final class LocalizationKeys {
     static final Map<String, Integer> IDS = new HashMap<>();
     static {
+        IDS.put("NextDesk 基于 CrossDesk 二次开发，遵循 GPL-3.0-only，在适用法律允许的范围内不提供担保。", R.string.text_adae9c185184aa59);
         IDS.put(" · 已完成", R.string.text_58b6df1059088699);
         IDS.put(" 传输失败", R.string.text_53af552fb3af7f6e);
         IDS.put(" 台设备", R.string.text_23ebae95d26dfe5e);
@@ -32,6 +33,7 @@ final class LocalizationKeys {
         IDS.put("使用自定义服务器", R.string.text_f03d03eb35e3330c);
         IDS.put("保存密码", R.string.text_2e9f4819e064ce12);
         IDS.put("保存收到的文件", R.string.text_10019cef593819ed);
+        IDS.put("显示设备壁纸", R.string.text_e3020fb828b93e2e);
         IDS.put("保存远程画面预览", R.string.text_3bcdcd330bb3044c);
         IDS.put("保存远程画面预览？", R.string.text_0f197074373e38fd);
         IDS.put("信令连接中断，请重新连接", R.string.text_71ca53f95a8484da);
@@ -394,6 +396,8 @@ final class LocalizationKeys {
         IDS.put("IP 直连失败，请检查电脑的直连地址和网络。", R.string.text_53b856ab7ac9d8e2);
         IDS.put("本端地址", R.string.text_3a940622a8012b31);
         IDS.put("对端地址", R.string.text_2c5e32d2c5de5c2b);
+        IDS.put("平板触控", R.string.text_f9775d22eab2aaa6);
+        IDS.put("退出平板触控", R.string.text_24d7632f22c0b60e);
     }
     private LocalizationKeys() {}
 }

@@ -61,9 +61,10 @@ std::string PeerEventHandler::WireId(const std::string& key) const {
 }
 
 bool PeerEventHandler::DataAllowed() const {
-  if (!direct_bound_) return true;
+  if (!direct_bound_) return !host_signaling_ || owner_.AllowIncomingControl();
   auto session = direct_.lock();
-  return session && session->authorized && !session->closing;
+  return session && session->authorized && !session->closing &&
+         (!session->incoming || owner_.AllowIncomingControl());
 }
 
 void PeerEventHandler::SendClientInfo(MiniRtcPeerPtr* peer,
@@ -81,7 +82,8 @@ void PeerEventHandler::SendClientInfo(MiniRtcPeerPtr* peer,
   }
 }
 
-PeerEventHandler::PeerEventHandler(GuiRuntime& owner) : owner_(owner) {
+PeerEventHandler::PeerEventHandler(GuiRuntime& owner, bool host_signaling)
+    : owner_(owner), host_signaling_(host_signaling) {
   owner_.transfers_.Connected(this, "");
 }
 
@@ -91,11 +93,22 @@ int PeerEventHandler::OnSignalExchange(MiniRtcSignalExchangeStage stage, const c
   if (!handler || !message) return -1;
   auto callback = handler->EnterCallback();
   if (!callback) return -1;
-  if (stage == MiniRtcSignalExchangeStage::IncomingMessage &&
-      !handler->device_login_.Pending()) return 0;
+  const bool incoming_message = stage == MiniRtcSignalExchangeStage::IncomingMessage;
+  const bool block_ingress = incoming_message && handler->host_signaling_ &&
+                             !handler->owner_.AllowIncomingControl();
+  if (incoming_message && !block_ingress && !handler->device_login_.Pending()) return 0;
   try {
-    return handler->device_login_.Exchange(stage,
-        nlohmann::json::parse(message, message + size),
+    const auto payload = nlohmann::json::parse(message, message + size);
+    if (block_ingress) {
+      const auto type = payload.value("type", nlohmann::json{});
+      // Only the host peer uses this gate. Login, presence, announcements and
+      // credential management continue normally, including for outbound users.
+      if (type == "user_join_transmission" || type == "offer" || type == "answer" ||
+          type == "new_candidate" || type == "new_candidate_mid" ||
+          type == "session_ticket" || type == "session_resumed") return -1;
+      if (!handler->device_login_.Pending()) return 0;
+    }
+    return handler->device_login_.Exchange(stage, payload,
         handler->owner_.trusted_devices_.get(), response, capacity);
   } catch (const std::exception&) {
     LOG_ERROR("Device login protocol or identity unavailable");
@@ -320,6 +333,9 @@ void PeerEventHandler::DispatchConnectionStatus(MiniRtcConnectionStatus status,
   const bool disconnected = status == MiniRtcConnectionStatus::MiniRtcConnectionDisconnected ||
                             status == MiniRtcConnectionStatus::MiniRtcConnectionFailed ||
                             status == MiniRtcConnectionStatus::MiniRtcConnectionClosed;
+  const auto direct = handler->direct_.lock();
+  const bool incoming = handler->host_signaling_ || (direct && direct->incoming);
+  if (incoming && !disconnected && !runtime->AllowIncomingControl()) return;
   if (status == MiniRtcConnectionStatus::MiniRtcConnectionConnected)
     runtime->transfers_.Connected(handler, remote_id);
   else if (disconnected)
@@ -372,6 +388,7 @@ void PeerEventHandler::DispatchConnectionStatus(MiniRtcConnectionStatus status,
 
     switch (status) {
       case MiniRtcConnectionStatus::MiniRtcConnectionConnected: {
+        props->remote_wayland_sharing_ = WaylandSharingState::kUnknown;
         runtime->ResetRemoteServiceStatus(*props);
         {
           std::lock_guard lock(props->remote_cursor_state_mutex_);
@@ -417,6 +434,8 @@ void PeerEventHandler::DispatchConnectionStatus(MiniRtcConnectionStatus status,
         }
         props->traversal_mode_ = MiniRtcTraversalMode::MiniRtcTraversalUnknown;
         props->enable_mouse_control_ = false;
+        props->wallpaper_supported_ = false;
+        props->wallpaper_state_ = GuiRuntime::RemoteSession::WallpaperState::idle;
         props->preview_subscription_supported_ = false;
         props->preview_resolution_supported_ = false;
         props->preview_fps15_supported_ = false;
@@ -426,11 +445,13 @@ void PeerEventHandler::DispatchConnectionStatus(MiniRtcConnectionStatus status,
         props->preview_accepted_ = false;
         props->audio_allowed_ = false;
         props->clipboard_allowed_ = false;
+        props->remote_wayland_sharing_ = WaylandSharingState::kUnknown;
         runtime->ResetRemoteServiceStatus(*props);
         {
           std::lock_guard lock(props->video_settings_mutex_);
           props->video_settings_supported_ = false;
           props->video_settings_pending_ = false;
+          props->video_settings_changed_fields_ = 0;
           props->video_settings_failed_ = false;
         }
         {
@@ -650,8 +671,18 @@ std::string GuiRuntime::BuildHostInformation(bool advertise_trust,
   action.display_resolutions = QueryHostDisplayResolutions();
   action.preferred_display_resolutions = preferences;
   action.i.supports_video_settings = true;
+  for (int rate : kVideoFrameRates) {
+    if (rate <= SessionDeviceManager::MaxCaptureFrameRate())
+      action.video_frame_rates.push_back(rate);
+  }
   action.i.supports_video_codec_status = true;
   action.i.supports_text_input = devices_.SupportsTextInput();
+  // Only advertise real multi-touch when this build can inject WM_POINTER
+  // contacts; otherwise controllers must keep using mouse emulation.
+  action.i.supports_touch = devices_.SupportsTouchInput();
+#ifdef _WIN32
+  action.i.supports_device_wallpaper = UserSessionFeaturesAvailable();
+#endif
   action.i.supports_deskhub_preview = true;
   action.i.supports_deskhub_resolution = true;
   action.i.supports_deskhub_fps15 = true;
@@ -669,6 +700,8 @@ std::string GuiRuntime::BuildHostInformation(bool advertise_trust,
   // Older desktop builds advertise native directory RPC, but their Web
   // control router cannot carry it. Negotiate the Web route independently.
   information["host_info"]["supports_web_file_browser"] = UserSessionFeaturesAvailable();
+  const auto sharing = WaylandSharingStateName(devices_.wayland_sharing_state());
+  if (!sharing.empty()) information["host_info"]["wayland_sharing"] = std::string(sharing);
   if (advertise_trust) information["device_trust_version"] = 1;
   return information.dump();
 }

@@ -63,7 +63,7 @@ APP_BUNDLE="${APP_NAME_UPPER}.app"
 CONTENTS_DIR="${APP_BUNDLE}/Contents"
 MACOS_DIR="${CONTENTS_DIR}/MacOS"
 RESOURCES_DIR="${CONTENTS_DIR}/Resources"
-INSTALLER_TITLE="${APP_NAME_UPPER} ${APP_VERSION}"
+INSTALLER_TITLE="NextDesk ${APP_VERSION}"
 
 PKG_NAME="${APP_NAME}-${PLATFORM}-${ARCH}-${APP_VERSION}.pkg"
 DMG_NAME="${APP_NAME}-${PLATFORM}-${ARCH}-${APP_VERSION}.dmg"
@@ -74,6 +74,9 @@ rm -rf "${APP_BUNDLE}" "${PKG_NAME}" "${DMG_NAME}" build_pkg_temp build_pkg_scri
 
 mkdir -p build_pkg_temp
 mkdir -p "${MACOS_DIR}" "${RESOURCES_DIR}"
+install -m 0644 NEXTDESK-NOTICE.txt "${RESOURCES_DIR}/NEXTDESK-NOTICE.txt"
+install -m 0644 LICENSE "${RESOURCES_DIR}/LICENSE-GPL-3.0.txt"
+install -m 0644 deps/submodules/minirtc/LICENSE "${RESOURCES_DIR}/LICENSE-MiniRTC-LGPL-3.0.txt"
 
 cp "${EXECUTABLE_PATH}" "${MACOS_DIR}/${APP_NAME_UPPER}"
 cp "$(dirname "${EXECUTABLE_PATH}")/crossdesk_updater" "${MACOS_DIR}/crossdesk_updater"
@@ -96,7 +99,7 @@ cat > "${CONTENTS_DIR}/Info.plist" <<EOF
     <key>CFBundleName</key>
     <string>${APP_NAME_UPPER}</string>
     <key>CFBundleDisplayName</key>
-    <string>${APP_NAME_UPPER}</string>
+    <string>NextDesk</string>
     <key>CFBundleIdentifier</key>
     <string>${IDENTIFIER}</string>
     <key>CFBundleVersion</key>

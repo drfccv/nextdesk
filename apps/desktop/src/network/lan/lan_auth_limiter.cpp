@@ -99,7 +99,7 @@ DeviceAuthLimiter::Result DeviceAuthLimiter::Verify(
   return {authenticated, 0};
 }
 
-int CredentialWorkLimiter::Admit(const std::string& source) {
+int CredentialWorkLimiter::Admit(const std::string& source, size_t units) {
   std::lock_guard<std::mutex> lock(mutex_);
   const auto now = now_();
   constexpr auto window = std::chrono::minutes(1);
@@ -118,16 +118,11 @@ int CredentialWorkLimiter::Admit(const std::string& source) {
   auto& local =
       sources_.try_emplace(key, Window{0, now + window}).first->second;
   if (local.expires <= now) local = {0, now + window};
-  auto retry = [now](const Window& value, size_t limit) {
-    return value.count < limit
-               ? 0
-               : static_cast<int>(std::chrono::ceil<std::chrono::seconds>(
-                                      value.expires - now)
-                                      .count());
-  };
-  const int delay = retry(local, source_limit_);
-  if (delay > 0) return delay;
-  ++local.count;
+  if (units > source_limit_ - local.count)
+    return static_cast<int>(std::chrono::ceil<std::chrono::seconds>(
+                                local.expires - now)
+                                .count());
+  local.count += units;
   return 0;
 }
 

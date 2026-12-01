@@ -34,6 +34,8 @@ class SharedHostIdentity {
   static std::unique_ptr<SharedHostIdentity> AcquireHost(std::string& error);
 
   bool Publish(const std::string& host_config, std::string& error);
+  // Replace configuration without touching independently persisted credentials.
+  bool PublishHostConfig(const std::string& host_config, std::string& error);
   const std::string& HostConfig() const { return host_config_; }
   const std::filesystem::path& CachePath() const { return cache_; }
   const std::filesystem::path& TrustedDevicesPath() const { return trusted_; }

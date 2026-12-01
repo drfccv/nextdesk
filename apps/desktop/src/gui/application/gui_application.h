@@ -58,8 +58,8 @@ private:
   void InitializeSystemTray();
   void ShowMainWindow(const std::string& activation_token = {});
   bool MinimizeMainWindowToTray();
-  void BindMainCallbacks(bool gallery_window = false);
-  void BindTrustedDeviceCallbacks(bool gallery_window = false);
+  void BindMainCallbacks();
+  void BindTrustedDeviceCallbacks();
   void BindStreamCallbacks(StreamView& view);
   void Tick();
 #ifdef _WIN32
@@ -73,25 +73,15 @@ private:
   void HandlePasswordChangeResult();
   void HandleCredentialRecovery();
   void SyncMainWindow();
-  void ShowGalleryWindow();
-  void CloseGalleryWindow();
-  void SyncWindowGeometry(bool gallery_window);
-  void ToggleGalleryFullscreen();
-  void RestoreWindowGeometry(bool before_show = false,
-                             bool gallery_window = false);
-  void SyncGallery();
-  void GalleryAction(const std::string& action, const std::string& value,
-                     bool gallery_window = true);
-  bool AddGalleryDevice(const std::string& id, const std::string& password,
-                        const std::string& group, bool remember_password);
-  bool ImportGalleryRecent(const std::string& group);
-  void DeviceGroupAction(const std::string& action, const std::string& value,
-                         bool gallery_window);
-  bool SaveDeviceGroups(const std::string& new_group, bool gallery_window);
+  void SyncWindowGeometry();
+  void RestoreWindowGeometry(bool before_show = false);
+  void SyncPreviewSubscriptions();
+  void DeviceGroupAction(const std::string& action, const std::string& value);
+  bool SaveDeviceGroups(const std::string& new_group);
   void ReleasePressedInput(bool preserve_local_ui = false);
   void ReleaseControl(bool preserve_local_ui = false);
   void SyncAudioPlayback();
-  void SaveGalleryWindowState();
+  void SaveMainWindowState();
   void SyncAnnouncements();
   void SyncConnectionDialog();
   void SyncPlatformDialogs();
@@ -124,9 +114,9 @@ private:
   void SyncXWaylandWindowActivation();
 #endif
   void UpdateLocalization();
-  void ResetSettingsUi(bool gallery_window = false);
-  bool ValidateSelfHostedSettingsFromUi(bool gallery_window = false);
-  bool SaveSettingsFromUi(bool gallery_window = false);
+  void ResetSettingsUi();
+  bool ValidateSelfHostedSettingsFromUi();
+  bool SaveSettingsFromUi();
   void ApplySettingsFromConfig(bool reconnect);
 #if _WIN32 && CROSSDESK_PORTABLE
   void CheckPortableWindowsService();
@@ -134,6 +124,7 @@ private:
   void JoinPortableWindowsServiceInstallThread();
 #endif
   void ConnectFromUi(const std::string &remote_id);
+  std::shared_ptr<RemoteSession> FindConnectedRecentSession(const std::string& record_id);
   void DisconnectSession(const std::string &remote_id);
   void CloseDisconnectedSessions();
   void ResetPointerMotion();

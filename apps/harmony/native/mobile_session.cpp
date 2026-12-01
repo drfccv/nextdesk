@@ -2,13 +2,14 @@
 #include "media.h"
 #include "audio.h"
 #include "key_mapping.h"
-#include <app_version.h>
 #include <mobile_controller_protocol.h>
+#include <device_wallpaper.h>
 #include <mobile_device_trust.h>
 #include <mobile_direct_connection.h>
 #include <mobile_file_transfer_session.h>
 #include <mobile_video_timing.h>
 #include <display_stream_id.h>
+#include <hilog/log.h>
 #include <display_resolution_preferences.h>
 #include <libyuv.h>
 #include <algorithm>
@@ -33,8 +34,24 @@ class MobileSession {
     const auto now = std::chrono::duration_cast<std::chrono::microseconds>(Clock::now().time_since_epoch()).count();
     // MiniRTC uses its own monotonic clock; the offset is sampled on its worker.
     const double latency = mobile_controller::VideoLatencyMilliseconds(captured, received, now + clock_offset_);
-    Event({{"type", "frame"}, {"width", w}, {"height", h}, {"latency", latency}, {"frame", ++frame_id_},
+    // Split the total into transport (capture -> arrival) and decode (arrival ->
+    // this callback) so a slow decoder can be told apart from host-side queueing.
+    const int64_t delivered = now + clock_offset_;
+    const double net_ms = (received > captured && received - captured < 5'000'000)
+                              ? static_cast<double>(received - captured) / 1000.0 : -1.0;
+    const double decode_ms = (delivered > static_cast<int64_t>(received) &&
+                              delivered - static_cast<int64_t>(received) < 5'000'000)
+                                 ? static_cast<double>(delivered - static_cast<int64_t>(received)) / 1000.0 : -1.0;
+    // One UI event per frame costs the ArkTS main thread ~120 dispatches/s at
+    // high frame rates, which starves its timers (the network panel froze and
+    // its probe clock stopped). Keep the counter exact, publish at ~15 Hz.
+    ++frame_id_;
+    if (now - last_frame_event_us_.load() >= 66000 ||
+        w != last_frame_w_.load() || h != last_frame_h_.load()) {
+      last_frame_event_us_.store(now); last_frame_w_.store(w); last_frame_h_.store(h);
+    Event({{"type", "frame"}, {"width", w}, {"height", h}, {"latency", latency}, {"netLatency", net_ms}, {"decodeLatency", decode_ms}, {"frame", frame_id_.load()},
            {"videoGeneration", generation}, {"session", session}, {"connection", connection}}, true);
+    }
     std::string path;
     uint64_t preview_epoch;
     { std::lock_guard lock(preview_mutex_); path.swap(preview_path_); preview_epoch = preview_epoch_; }
@@ -198,6 +215,18 @@ class MobileSession {
             return;
           }
         }
+        if (bytes.size() <= 128 && bytes.find("\"video_bitrate\"") != std::string::npos) {
+          auto reply = nlohmann::json::parse(bytes, nullptr, false);
+          if (reply.is_object()) {
+            s->Event({{"type","bitrate"},{"kbps",reply.value("kbps",0)},
+                      {"accepted",reply.value("accepted",false)}}, true);
+            return;
+          }
+        }
+        if (const auto wallpaper = DeviceWallpaperBase64(bytes); !wallpaper.empty()) {
+          s->Event({{"type", "wallpaper"}, {"text", wallpaper}}, true);
+          return;
+        }
         RemoteAction action{};
         if (action.from_json(bytes)) {
           const auto value = json::parse(action.to_json()); FreeRemoteAction(action);
@@ -278,23 +307,29 @@ class MobileSession {
       logs_=v.at("logs").get<std::string>(); login_=v.value("identity",""); version_=v.value("version","0.1.0");
       const auto roots=v.at("certificates").get<std::string>(); directory_=v.at("directory").get<std::string>();
       preview_directory_=v.at("previewDirectory").get<std::string>();
-      if (server_.empty()||server_.size()>=256||server_.find('@')!=std::string::npos||port_<1||port_>65535||
-          logs_.size()>=256||roots.empty()||directory_.empty()) throw std::runtime_error("Invalid configuration");
+      const bool direct_only = server_.empty() && port_ == 0;
+      if ((!direct_only && (server_.empty() || server_.size() >= 256 || server_.find('@') != std::string::npos ||
+                           port_ < 1 || port_ > 65535)) ||
+          logs_.size() >= 256 || roots.empty() || directory_.empty()) throw std::runtime_error("Invalid configuration");
       setenv("SSL_CERT_DIR",roots.c_str(),1);
       if (MiniRtcConfigureLogging(MiniRtcLogOff, nullptr, nullptr) != 0)
         throw std::runtime_error("Unable to configure MiniRTC logging");
       identity_context_=std::make_unique<Context>(Context{this,false,session_});
+      static const bool logging_ready = [] {
+    auto sink = [](const MiniRtcLogRecord* record, void*) {
+      if (!record || !record->message || !record->message_size) return;
+      std::string text(record->message, record->message_size);
+      OH_LOG_Print(LOG_APP, LOG_INFO, 0, "MiniRTC", "%{public}s", text.c_str());
+    };
+    return MiniRtcConfigureLogging(MiniRtcLogInfo, sink, nullptr) == 0;
+  }();
+  (void)logging_ready;
+      // IP direct connections use the device trust key without a signaling peer.
+      if (direct_only) return;
       auto p=Parameters(false); identity_=MiniRtcCreatePeer(&p); signal_started_=Clock::now();
       if (!identity_||MiniRtcInit(identity_)!=0) { throw std::runtime_error("Identity initialization failed"); }
     } else if (op=="stop") Stop();
-    else if (op=="version") {
-      const auto body=v.at("body").get<std::string>(), current=v.value("version","");
-      const bool local=v.value("local",false);
-      std::optional<std::string> result;
-      if (local) result=CheckPlatformAppUpdate(current,body,"harmony-arm64");
-      else if (const auto release=ParseVersionInfoJSON(body)) result=AvailableAppUpdate(current,*release).value_or("");
-      Event({{"type","version"},{"request",v.at("request")},{"ok",result.has_value()},{"latest",result.value_or("")}});
-    } else if (op=="surface") renderer_.Surface(std::stoull(v.value("id","0")));
+    else if (op=="surface") renderer_.Surface(std::stoull(v.value("id","0")));
     else if (op=="connect") {
       const auto target = v.at("remote").get<std::string>();
       const bool direct = target.find(':') != std::string::npos;
@@ -310,7 +345,7 @@ class MobileSession {
       auto p=Parameters(true); controller_=MiniRtcCreatePeer(&p); connecting_=true; connection_started_=Clock::now();
       if (!controller_) throw std::runtime_error("Peer creation failed");
       MiniRtcAddAudioStream(controller_,kAudioStream); MiniRtcAddDataStream(controller_,kDataStream,false);
-      for (auto stream : {kMouseStream,kKeyboardStream,kControlStream,kClipboardStream,kFileStream,kFileFeedbackStream})
+      for (auto stream : {kMouseStream,kTouchStream,kKeyboardStream,kControlStream,kClipboardStream,kFileStream,kFileFeedbackStream})
         MiniRtcAddDataStream(controller_,stream,true);
       files_=std::make_unique<mobile_controller::FileTransferSession>(
         [this](const char* stream,const char* data,size_t size) { return controller_?MiniRtcSendReliableDataFrame(controller_,data,size,stream):-1; },
@@ -341,12 +376,37 @@ class MobileSession {
                                              id.data(), id.size()) == 0;
       Event({{"type", "clipboardSent"}, {"ok", ok}}, true);
     } else if (connected_) {
-      if (op=="pointer") {
+      if (op == "requestWallpaper") {
+        if (v.at("connection").get<uint64_t>() != connection_ || !controller_) return;
+        const bool ok = MiniRtcSendReliableDataFrame(controller_, kDeviceWallpaperRequest.data(),
+                                                     kDeviceWallpaperRequest.size(), kControlStream) == 0;
+        if (!ok) Event({{"type", "wallpaperFailed"}}, true);
+      } else if (op=="pointer") {
         const int flag=v.at("flag").get<int>(); const float x=v.at("x").get<float>(),y=v.at("y").get<float>();
         if (flag<0||flag>8||!std::isfinite(x)||!std::isfinite(y)) return;
         x_=std::clamp(x,0.f,1.f); y_=std::clamp(y,0.f,1.f);
         if (flag>=1&&flag<=6) { unsigned bit=1u<<((flag-1)/2); if (flag&1) buttons_|=bit; else buttons_&=~bit; }
         RemoteAction a{}; a.type=mouse; a.m={x_,y_,std::clamp(v.value("scroll",0),-120,120),static_cast<MouseFlag>(flag)}; Send(a,kMouseStream);
+      } else if (op=="touch") {
+        if (v.at("connection").get<uint64_t>() != connection_) return;
+        const int seq=v.at("seq").get<int>(), phase=v.at("phase").get<int>();
+        if (seq<0||phase<static_cast<int>(TouchPhase::start)||phase>static_cast<int>(TouchPhase::cancel)) return;
+        const auto& ids=v.at("ids"), &xs=v.at("xs"), &ys=v.at("ys"), &ps=v.at("ps");
+        if(!ids.is_array()||!xs.is_array()||!ys.is_array()||!ps.is_array()||
+           ids.size()!=xs.size()||ids.size()!=ys.size()||ids.size()!=ps.size()) return;
+        const size_t count=std::min(ids.size(),kMaxTouchPoints);
+        RemoteAction a{}; a.type=touch; a.t.seq=static_cast<uint32_t>(seq);
+        a.t.phase=static_cast<TouchPhase>(phase); a.t.point_count=count;
+        for(size_t i=0;i<count;++i) {
+          const int id=ids[i].get<int>();
+          if(id<0) return;
+          a.t.points[i]={static_cast<uint32_t>(id),
+                         std::clamp(xs[i].get<float>(),0.f,1.f),
+                         std::clamp(ys[i].get<float>(),0.f,1.f),
+                         0.01f,0.01f,0.f,
+                         std::clamp(ps[i].get<float>(),0.f,1.f)};
+        }
+        Send(a,kTouchStream);
       } else if (op=="key"||op=="virtualKey") {
         const int key=op=="key"?ToVirtualKey(v.at("code").get<int>()):v.at("code").get<int>();
         if (key<=0||key>255) return;
@@ -379,10 +439,18 @@ class MobileSession {
         RemoteAction a{}; a.type=audio_capture; a.a=!muted_; Send(a);
       } else if (op=="videoSettings") {
         const int q=v.at("quality"),fps=v.at("frameRate"),pref=v.at("preference");
-        if(q<0||q>2||(fps!=30&&fps!=60)||pref<0||pref>2)return;
+        if(q<0||q>2||(fps!=30&&fps!=60&&fps!=90&&fps!=120)||pref<0||pref>2)return;
         auto bytes=mobile_controller::VideoSettingsMessage(q,fps,pref,v.at("request").get<uint32_t>());
         if(MiniRtcSendReliableDataFrame(controller_,bytes.data(),bytes.size(),kControlStream)!=0)
           Event({{"type","settingsFailed"},{"request",v.at("request")}},true);
+      } else if (op=="videoBitrate") {
+        // 0 keeps the encoder's own ceiling; 1..500 Mbps overrides it.
+        const int kbps=v.value("kbps",0);
+        if(kbps<0||kbps>500000)return;
+        nlohmann::json message{{"type","video_bitrate_request"},{"kbps",kbps}};
+        const auto bytes=message.dump();
+        if(MiniRtcSendReliableDataFrame(controller_,bytes.data(),bytes.size(),kControlStream)!=0)
+          Event({{"type","bitrateFailed"}},true);
       } else if (op=="displayResolution") {
         const auto request = v.at("request").get<int64_t>();
         if (request <= 0 || request > UINT32_MAX) return;
@@ -451,6 +519,8 @@ class MobileSession {
   bool stopping_=false,online_=false,connecting_=false;
   std::atomic<bool> connected_{false},muted_{false},suspended_{false};
   std::atomic<uint64_t> session_{0},connection_{0},video_generation_{1},frame_id_{0};
+  std::atomic<int64_t> last_frame_event_us_{0};
+  std::atomic<int> last_frame_w_{0},last_frame_h_{0};
   std::atomic<int64_t> clock_offset_{0};
   std::atomic<int> display_{0};
   MiniRtcPeerPtr* identity_=nullptr;
@@ -461,7 +531,7 @@ class MobileSession {
   std::unique_ptr<mobile_controller::DeviceTrustIdentity> trust_;
   std::string server_,logs_,login_,controller_login_,remote_,directory_,preview_directory_,preview_path_,version_;
   std::vector<DisplayResolutionPreference> preferred_display_resolutions_;
-  int port_=9099,signal_status_=-1;
+  int port_=0,signal_status_=-1;
   uint64_t signal_generation_=0;
   std::set<int> keys_;
   unsigned buttons_=0;

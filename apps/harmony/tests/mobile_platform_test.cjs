@@ -16,7 +16,6 @@ vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(root,'MobilePlat
     if(name==='@kit.AbilityKit')return {wantAgent:{OperationType:{START_ABILITY:1},WantAgentFlags:{UPDATE_PRESENT_FLAG:1},getWantAgent:()=>new Promise(r=>agentResolve=r)}};
     if(name==='@kit.BackgroundTasksKit')return {backgroundTaskManager:background};
     if(name==='@kit.CoreFileKit')return {picker:{},fileIo:{},fileUri:{}};
-    if(name==='@kit.NetworkKit')return {http:{}};
     if(name==='@kit.ArkUI')return {display:{getDefaultDisplaySync:()=>({densityPixels:1})},window:{Orientation:{PORTRAIT:1,AUTO_ROTATION:2},
       getLastWindow:async()=>({setWindowKeepScreenOn:async()=>{},getWindowProperties:()=>({windowRect:{width:360}}),setPreferredOrientation:async()=>{}})},
       PiPWindow:{PiPTemplateType:{VIDEO_LIVE:1},VideoLiveControlGroup:{MUTE_SWITCH:402},PiPControlType:{MUTE_SWITCH:8},PiPControlStatus:{PAUSE:0,PLAY:1},

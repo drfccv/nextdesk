@@ -88,6 +88,10 @@ public:
   bool Text(const std::string &utf8);
   bool Key(int key, bool down);
   bool Pointer(float x, float y, int flag, int wheel = 0);
+  // Sends one batched multi-point touch frame. Only hosts that advertised
+  // supports_touch inject real contacts; others ignore the type.
+  bool Touch(uint32_t seq, TouchPhase phase,
+             const std::vector<TouchPoint> &points);
   uint64_t RequestRemote(const std::string &method, nlohmann::json arguments = {});
   std::optional<nlohmann::json> TakeRemoteResult(uint64_t request);
   void ForgetRemoteRequest(uint64_t request) { remote_results_.erase(request); }

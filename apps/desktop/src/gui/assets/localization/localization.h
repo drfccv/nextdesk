@@ -93,14 +93,29 @@ inline const std::string& LocalizedString::operator[](
 
 inline std::string FormatDisplayLabel(size_t display_index,
                                       const std::string& display_name,
-                                      int language_index) {
+                                      int language_index,
+                                      const std::string& friendly_name = {}) {
   const std::string number = std::to_string(display_index + 1);
   std::string label =
       detail::GetTranslatedText("display_screen", language_index) + " " +
       number;
+  // Prefer the name the panel reports; fall back to the backend label only
+  // when the display exposes nothing better than DISPLAYn.
+  std::string detail_name = friendly_name.empty() ? display_name : friendly_name;
+  // The virtual driver reports its EDID name ("VDD by MTT"), which reads like a
+  // vendor string in a controller's picker.
+  const bool virtual_panel =
+      detail_name.find("VDD by MTT") != std::string::npos ||
+      detail_name.find("Virtual Display") != std::string::npos ||
+      detail_name.find("MttVDD") != std::string::npos;
+  if (virtual_panel) {
+    detail_name = detail::GetTranslatedText("virtual_display", language_index);
+  }
   const std::string fallback_name = "Display" + number;
-  if (!display_name.empty() && display_name != fallback_name) {
-    label += " (" + display_name + ")";
+  if (!detail_name.empty() && detail_name != fallback_name &&
+      !(friendly_name.empty() && detail_name == display_name &&
+        detail_name.rfind("DISPLAY", 0) == 0)) {
+    label += " (" + detail_name + ")";
   }
   return label;
 }

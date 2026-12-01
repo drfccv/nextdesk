@@ -90,6 +90,7 @@ typedef struct {
           displayNames:(NSArray<NSString *> *)displayNames
           displaySizes:(NSArray<NSValue *> *)displaySizes
  supportsVideoSettings:(BOOL)supportsVideoSettings
+        videoFrameRates:(NSArray<NSNumber *> *)videoFrameRates
      supportsTextInput:(BOOL)supportsTextInput;
 - (void)rtcBridge:(CrossDeskRTCBridge *)bridge
     didReceiveVideoSettingsQuality:(NSInteger)quality
@@ -102,6 +103,7 @@ typedef struct {
                snapshot:(BOOL)snapshot;
 - (void)rtcBridge:(CrossDeskRTCBridge *)bridge
     didReceiveDisplayResolutions:(NSData *)message;
+- (void)rtcBridge:(CrossDeskRTCBridge *)bridge didReceiveDeviceWallpaper:(NSData *)jpeg;
 - (void)rtcBridge:(CrossDeskRTCBridge *)bridge
     didFailDisplayResolutionRequest:(uint32_t)requestID;
 - (void)rtcBridge:(CrossDeskRTCBridge *)bridge
@@ -202,6 +204,7 @@ typedef struct {
 - (void)sendText:(NSString *)text;
 - (void)sendCommittedText:(NSString *)text;
 - (void)switchToDisplay:(NSInteger)displayIndex;
+- (void)requestDeviceWallpaper;
 - (void)setAudioEnabled:(BOOL)enabled;
 - (void)sendClipboardText:(NSString *)text;
 - (void)sendFileAtURL:(NSURL *)fileURL;

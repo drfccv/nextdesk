@@ -20,22 +20,6 @@
 
 namespace crossdesk {
 
-namespace {
-
-#if defined(CROSSDESK_HAS_DRM) && CROSSDESK_HAS_DRM
-constexpr bool kDrmBuildEnabled = true;
-#else
-constexpr bool kDrmBuildEnabled = false;
-#endif
-
-#if defined(CROSSDESK_HAS_WAYLAND_CAPTURER) && CROSSDESK_HAS_WAYLAND_CAPTURER
-constexpr bool kWaylandBuildEnabled = true;
-#else
-constexpr bool kWaylandBuildEnabled = false;
-#endif
-
-}  // namespace
-
 ScreenCapturerLinux::ScreenCapturerLinux() {}
 
 ScreenCapturerLinux::~ScreenCapturerLinux() { Destroy(); }
@@ -92,6 +76,10 @@ int ScreenCapturerLinux::Init(const int fps, cb_desktop_data cb) {
     }
 
     if (strcmp(force_backend, "x11") == 0) {
+      if (IsWaylandSession()) {
+        LOG_ERROR("An XWayland display is not a native Xorg desktop");
+        return -1;
+      }
       LOG_INFO("Linux screen capturer forced backend: X11");
       return InitX11();
     }
@@ -111,45 +99,11 @@ int ScreenCapturerLinux::Init(const int fps, cb_desktop_data cb) {
              force_backend);
   }
 
-  const bool wayland_session = IsWaylandSession();
-  if (wayland_session) {
-    if (kDrmBuildEnabled) {
-      LOG_INFO("Wayland session detected, prefer DRM -> X11 -> Wayland");
-      if (InitDrm() == 0) {
-        return 0;
-      }
-    } else {
-      LOG_INFO("Wayland session detected, DRM disabled, prefer X11 -> Wayland");
-    }
-
-    if (InitX11() == 0) {
-      return 0;
-    }
-
-    if (kDrmBuildEnabled) {
-      LOG_WARN(
-          "DRM and X11 init failed in Wayland session, trying Wayland portal");
-    } else {
-      LOG_WARN("X11 init failed in Wayland session, trying Wayland portal");
-    }
-    if (kWaylandBuildEnabled) {
-      return InitWayland();
-    }
-    LOG_ERROR("Wayland session detected but Wayland backend is disabled");
-    return -1;
+  if (IsWaylandSession()) {
+    LOG_INFO("Wayland session detected; using the desktop portal");
+    return InitWayland();
   }
-
-  if (InitX11() == 0) {
-    return 0;
-  }
-
-  if (kDrmBuildEnabled) {
-    LOG_WARN("X11 init failed, trying DRM fallback");
-    return InitDrm();
-  }
-
-  LOG_ERROR("X11 init failed and DRM backend is disabled");
-  return -1;
+  return InitX11();
 }
 
 int ScreenCapturerLinux::Destroy() {
@@ -195,44 +149,30 @@ int ScreenCapturerLinux::Start(bool show_cursor) {
     return 0;
   }
 
-  const char* backend_name = "None";
-  if (backend_ == BackendType::kX11) {
-    backend_name = "X11";
-  } else if (backend_ == BackendType::kDrm) {
-    backend_name = "DRM";
-  } else if (backend_ == BackendType::kWayland) {
-    backend_name = "Wayland";
-  }
-
-  LOG_WARN("Linux screen capturer backend {} start failed: {}", backend_name,
-           ret);
-
-  if (backend_ == BackendType::kX11 && kDrmBuildEnabled &&
-      TryFallbackToDrm(show_cursor)) {
-    return 0;
-  }
-  if (backend_ == BackendType::kX11 && kWaylandBuildEnabled &&
-      TryFallbackToWayland(show_cursor)) {
-    return 0;
-  }
-  if (backend_ == BackendType::kDrm && kDrmBuildEnabled) {
-    if (TryFallbackToX11(show_cursor)) {
-      return 0;
-    }
-    if (kWaylandBuildEnabled && TryFallbackToWayland(show_cursor)) {
-      return 0;
-    }
-  }
-  if (backend_ == BackendType::kWayland && kWaylandBuildEnabled) {
-    if (kDrmBuildEnabled && TryFallbackToDrm(show_cursor)) {
-      return 0;
-    }
-    if (TryFallbackToX11(show_cursor)) {
-      return 0;
-    }
-  }
-
+  LOG_WARN("Linux screen capturer start failed: {}", ret);
   return ret;
+}
+
+bool ScreenCapturerLinux::UsesWaylandPortal() const {
+  return backend_ == BackendType::kWayland && impl_;
+}
+
+bool ScreenCapturerLinux::WaylandCaptureReady() const {
+#if defined(CROSSDESK_HAS_WAYLAND_CAPTURER) && CROSSDESK_HAS_WAYLAND_CAPTURER
+  return UsesWaylandPortal() &&
+         static_cast<const ScreenCapturerWayland*>(impl_.get())->Ready();
+#else
+  return false;
+#endif
+}
+
+bool ScreenCapturerLinux::WaylandCaptureFinished() const {
+#if defined(CROSSDESK_HAS_WAYLAND_CAPTURER) && CROSSDESK_HAS_WAYLAND_CAPTURER
+  return UsesWaylandPortal() &&
+         static_cast<const ScreenCapturerWayland*>(impl_.get())->Finished();
+#else
+  return false;
+#endif
 }
 
 int ScreenCapturerLinux::Stop() {
@@ -433,99 +373,6 @@ int ScreenCapturerLinux::RefreshCurrentBackend() {
   LOG_INFO("Linux screen capturer {} backend refreshed before start",
            backend_name);
   return 0;
-}
-
-bool ScreenCapturerLinux::TryFallbackToDrm(bool show_cursor) {
-#if defined(CROSSDESK_HAS_DRM) && CROSSDESK_HAS_DRM
-  auto drm_backend = std::make_unique<ScreenCapturerDrm>();
-  int ret = drm_backend->Init(fps_, callback_);
-  if (ret != 0) {
-    LOG_ERROR("Linux screen capturer fallback DRM init failed: {}", ret);
-    return false;
-  }
-
-  UpdateAliasesFromBackend(drm_backend.get());
-  ret = drm_backend->Start(show_cursor);
-  if (ret != 0) {
-    drm_backend->Destroy();
-    LOG_ERROR("Linux screen capturer fallback DRM start failed: {}", ret);
-    return false;
-  }
-
-  if (impl_) {
-    impl_->Stop();
-    impl_->Destroy();
-  }
-
-  impl_ = std::move(drm_backend);
-  backend_ = BackendType::kDrm;
-  LOG_INFO("Linux screen capturer fallback switched to DRM");
-  return true;
-#else
-  (void)show_cursor;
-  LOG_WARN("Linux screen capturer DRM fallback is disabled at build time");
-  return false;
-#endif
-}
-
-bool ScreenCapturerLinux::TryFallbackToX11(bool show_cursor) {
-  auto x11_backend = std::make_unique<ScreenCapturerX11>();
-  int ret = x11_backend->Init(fps_, callback_);
-  if (ret != 0) {
-    LOG_ERROR("Linux screen capturer fallback X11 init failed: {}", ret);
-    return false;
-  }
-
-  UpdateAliasesFromBackend(x11_backend.get());
-  ret = x11_backend->Start(show_cursor);
-  if (ret != 0) {
-    x11_backend->Destroy();
-    LOG_ERROR("Linux screen capturer fallback X11 start failed: {}", ret);
-    return false;
-  }
-
-  if (impl_) {
-    impl_->Stop();
-    impl_->Destroy();
-  }
-
-  impl_ = std::move(x11_backend);
-  backend_ = BackendType::kX11;
-  LOG_INFO("Linux screen capturer fallback switched to X11");
-  return true;
-}
-
-bool ScreenCapturerLinux::TryFallbackToWayland(bool show_cursor) {
-#if defined(CROSSDESK_HAS_WAYLAND_CAPTURER) && CROSSDESK_HAS_WAYLAND_CAPTURER
-  auto wayland_backend = std::make_unique<ScreenCapturerWayland>();
-  int ret = wayland_backend->Init(fps_, callback_);
-  if (ret != 0) {
-    LOG_ERROR("Linux screen capturer fallback Wayland init failed: {}", ret);
-    return false;
-  }
-
-  UpdateAliasesFromBackend(wayland_backend.get());
-  ret = wayland_backend->Start(show_cursor);
-  if (ret != 0) {
-    wayland_backend->Destroy();
-    LOG_ERROR("Linux screen capturer fallback Wayland start failed: {}", ret);
-    return false;
-  }
-
-  if (impl_) {
-    impl_->Stop();
-    impl_->Destroy();
-  }
-
-  impl_ = std::move(wayland_backend);
-  backend_ = BackendType::kWayland;
-  LOG_INFO("Linux screen capturer fallback switched to Wayland");
-  return true;
-#else
-  (void)show_cursor;
-  LOG_WARN("Linux screen capturer Wayland fallback is disabled at build time");
-  return false;
-#endif
 }
 
 void ScreenCapturerLinux::UpdateAliasesFromBackend(ScreenCapturer* backend) {

@@ -14,6 +14,13 @@ function load(name) {
     require: name => { if (name.startsWith('./')) return load(name.slice(2)); throw Error(name); } });
   return exports;
 }
+const { pageTransitionDuration } = load('PageMotion');
+assert.equal(pageTransitionDuration(1170, 2532, 460, 460), 200);
+assert.equal(pageTransitionDuration(750, 400, 100, 100), 250); // Exactly 8.5 inches.
+assert.equal(pageTransitionDuration(720, 960, 100, 100), 250); // Exactly 12 inches.
+assert.equal(pageTransitionDuration(720, 961, 100, 100), 300);
+assert.equal(pageTransitionDuration(960, 1440, 200, 100), 300); // Use the physical DPI of each axis.
+assert.equal(pageTransitionDuration(1600, 2560, 0, 280), 300); // Conservative fallback.
 const { RemoteViewport, MouseInput, TouchInput, VideoSettings, NetworkStatistics, RecentPresence, asciiKey } = load('ControllerModels');
 const viewport = new RemoteViewport(); viewport.fit(320, 200, 1920, 1080);
 assert.equal(viewport.baseHeight, 180); assert.equal(viewport.top(), 10);

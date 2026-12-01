@@ -43,7 +43,7 @@ bool GuiRuntime::ForwardUserSessionData(const std::string& id,
   const auto type = action.is_object() ? action.value("type", Json{}) : Json{};
   const bool host_info = type == static_cast<int>(ControlType::host_infomation);
   const bool preview = type == "deskhub_preview";
-  const bool user_control = type == "file_browser" ||
+  const bool user_control = type == "file_browser" || type == "device_wallpaper_request" ||
       type == static_cast<int>(ControlType::privacy_command);
   const bool audio = type == static_cast<int>(ControlType::audio_capture);
   uint64_t epoch = 0;
@@ -103,6 +103,7 @@ void GuiRuntime::PublishLocalHostStatus() {
   Json status{{"op", "status"}, {"online", signal_connected_.load()},
       {"identity", settings_.ActiveIdentity()}, {"self_hosted", config_center_->IsSelfHosted()},
       {"controllers", std::move(controllers)},
+      {"allow_incoming_control", AllowIncomingControl()},
       {"capture", screen_capturer_is_started_ && host_capture_tick_ != 0 &&
                   SDL_GetTicks() - host_capture_tick_.load() < 2000},
       {"cursor_owned", devices_.OwnsNativeCursor()},
@@ -111,7 +112,7 @@ void GuiRuntime::PublishLocalHostStatus() {
   // full snapshot. Frequent heartbeats carry only changed large fields.
   const bool refresh_profile = local_host_profile_dirty_.exchange(false);
   if (refresh_profile) {
-    status["config"] = config_center_->ExportSharedHostConfig();
+    status["config"] = config_center_->ExportSharedHostConfig(AllowIncomingControl());
     auto& trusted = status["trusted"] = Json::array();
     if (trusted_devices_)
       for (const auto& device : trusted_devices_->List()) trusted.push_back(DeviceInfo(device));
@@ -145,7 +146,8 @@ void GuiApplication::TickLocalHost() {
     local_controller_info_.erase(id);
   };
   const auto ensure_mirror = [this, &remove_mirror](const std::string& id, uint64_t epoch) {
-    if (!peer_ || !peer_events_ || !epoch || id.empty() || id.size() > 128) return false;
+    if (!AllowIncomingControl() || !peer_ || !peer_events_ || !epoch ||
+        id.empty() || id.size() > 128) return false;
     uint64_t existing = 0;
     {
       std::lock_guard lock(local_host_state_mutex_);
@@ -237,10 +239,30 @@ void GuiApplication::TickLocalHost() {
         } else if (op == "password") {
           if (!RequestPasswordChange(message.at("password").get<std::string>()))
             error("Invalid host password");
+        } else if (op == "set_incoming_control") {
+          const bool allowed = message.at("allowed").get<bool>();
+          const auto request = message.at("request").get<uint64_t>();
+          if (!allowed) ApplyIncomingControl(false);
+          std::string failure;
+          const bool ok = shared_identity_ && shared_identity_->PublishHostConfig(
+              config_center_->ExportSharedHostConfig(allowed), failure);
+          if (ok) {
+            // AcquireHost repopulates the runtime profile from the machine
+            // snapshot. Keep the live cache in step when it is writable.
+            if (config_center_->SetAllowIncomingControl(allowed) != 0)
+              LOG_WARN("Could not update the host configuration cache");
+            ApplyIncomingControl(allowed);
+          } else {
+            LOG_ERROR("Could not persist incoming control policy: {}", failure);
+          }
+          local_host_profile_dirty_ = true;
+          if (!local_host_->Send({{"op", "incoming_control_result"}, {"ok", ok},
+                                  {"allowed", AllowIncomingControl()}, {"request", request}}))
+            local_host_->Reconnect();
         } else if (op == "config") {
           const auto previous = config_center_->ExportSharedHostConfig();
           const auto server = ServerSettings(*config_center_);
-          bool ok = config_center_->ApplySharedHostConfig(message.at("config")) == 0;
+          bool ok = config_center_->ApplySharedHostConfig(message.at("config"), false) == 0;
           const bool reconnect = server != ServerSettings(*config_center_);
           if (ok && reconnect && HasActiveSession()) {
             config_center_->ApplySharedHostConfig(previous);
@@ -289,6 +311,9 @@ void GuiApplication::TickLocalHost() {
       if (op == "attached" || op == "detached") {
         SharedDxgiCursorState().SetExternalControllerAvailable(op == "attached");
         local_config_sent_ = false;
+        local_ingress_sent_ = false;
+        // Do not reopen local LAN admission based on stale SYSTEM state.
+        ApplyIncomingControl(false);
         local_cursor_hidden_sent_.reset();
         local_cursor_request_sent_.reset();
         local_cursor_policy_ready_ = false;
@@ -322,6 +347,14 @@ void GuiApplication::TickLocalHost() {
         signal_connected_ = online;
         device_presence_cache_.SetSignalConnected(online);
         signal_status_ = online ? MiniRtcSignalConnected : MiniRtcSignalReconnecting;
+        const auto ingress = status.find("allow_incoming_control");
+        const bool reported_allowed = ingress != status.end() &&
+            ingress->is_boolean() && ingress->get<bool>();
+        // A heartbeat may have been queued before the requested change.
+        // It may close ingress, but only the matching acknowledgement can
+        // reopen ingress while a request is pending.
+        if (!reported_allowed || !pending_local_ingress_)
+          ApplyIncomingControl(reported_allowed);
         if (pending_local_config_.is_null()) {
           if (local_host_status_.config_dirty) {
             const auto& config = status.at("config").get_ref<const std::string&>();
@@ -401,6 +434,14 @@ void GuiApplication::TickLocalHost() {
       } else if (op == "signal" && peer_events_) {
         const auto data = message.at("message").get<std::string>();
         PeerEventHandler::OnSignalMessage(data.data(), data.size(), peer_events_.get());
+      } else if (op == "incoming_control_result") {
+        if (!pending_local_ingress_ || message.at("request") != local_ingress_request_)
+          continue;
+        const bool ok = message.at("ok").get<bool>();
+        ApplyIncomingControl(message.at("allowed").get<bool>());
+        pending_local_ingress_.reset();
+        local_ingress_sent_ = false;
+        if (!ok) error("Could not save the incoming control setting");
       } else if (op == "config_result") {
         if (!pending_local_config_.is_null() && message.at("request") == pending_local_config_.at("request")) {
           pending_local_config_ = Json{};
@@ -416,6 +457,9 @@ void GuiApplication::TickLocalHost() {
   if (managed_host_frontend_ && !pending_local_config_.is_null() && !local_config_sent_)
     local_config_sent_ = local_host_->Send(pending_local_config_);
   if (managed_host_frontend_) {
+    if (pending_local_ingress_ && !local_ingress_sent_)
+      local_ingress_sent_ = local_host_->Send({{"op", "set_incoming_control"},
+          {"allowed", *pending_local_ingress_}, {"request", local_ingress_request_}});
     // Report only the GUI's own helper and privacy intent. Echoing a borrowed
     // host owner back as GUI-owned would create a feedback loop on release.
     const bool hidden = SharedDxgiCursorState().LocalPrivacyCursorHidden();

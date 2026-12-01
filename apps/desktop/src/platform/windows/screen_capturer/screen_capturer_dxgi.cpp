@@ -12,6 +12,7 @@
 #include "display_label.h"
 #include "dxgi_cursor_state.h"
 #include "libyuv.h"
+#include "monitor_friendly_name.h"
 #include "rd_log.h"
 #include "windows_thread_dpi.h"
 #include "../virtual_display/usbmmidd_virtual_display.h"
@@ -158,6 +159,7 @@ bool ScreenCapturerDxgi::EnumerateDisplays() {
     std::string identity;
   };
   std::vector<Output> current;
+  const auto friendly_names = QueryMonitorFriendlyNames();
   Microsoft::WRL::ComPtr<IDXGIAdapter> adapter;
   for (UINT a = 0;
        factory->EnumAdapters(a, adapter.ReleaseAndGetAddressOf()) !=
@@ -173,12 +175,15 @@ bool ScreenCapturerDxgi::EnumerateDisplays() {
       mi.cbSize = sizeof(mi);
       if (!GetMonitorInfo(desc.Monitor, &mi)) continue;
       const auto device_id = GetOutputDeviceId(desc.DeviceName);
-      current.push_back({
-          DisplayInfo(desc.Monitor, GetDisplayLabel(desc.DeviceName),
-                       (mi.dwFlags & MONITORINFOF_PRIMARY) != 0,
-                       mi.rcMonitor.left, mi.rcMonitor.top,
-                       mi.rcMonitor.right, mi.rcMonitor.bottom),
-          output, WideToUtf8(device_id.empty() ? desc.DeviceName : device_id)});
+      DisplayInfo display(desc.Monitor, GetDisplayLabel(desc.DeviceName),
+                          (mi.dwFlags & MONITORINFOF_PRIMARY) != 0,
+                          mi.rcMonitor.left, mi.rcMonitor.top,
+                          mi.rcMonitor.right, mi.rcMonitor.bottom);
+      const auto friendly = friendly_names.find(display.name);
+      if (friendly != friendly_names.end()) display.friendly_name = friendly->second;
+      current.push_back({std::move(display), output,
+                         WideToUtf8(device_id.empty() ? desc.DeviceName
+                                                      : device_id)});
     }
   }
   std::stable_partition(current.begin(), current.end(),

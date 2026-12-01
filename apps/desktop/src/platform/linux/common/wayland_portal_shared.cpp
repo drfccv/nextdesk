@@ -23,14 +23,11 @@ SharedWaylandPortalSessionInfo& SharedSessionInfo() {
   return info;
 }
 
-bool& SharedSessionActive() {
-  static bool active = false;
-  return active;
-}
-
-int& SharedSessionRefs() {
-  static int refs = 0;
-  return refs;
+bool IsGranted(const SharedWaylandPortalSessionInfo& info,
+               WaylandPortalDevice device) {
+  return info.connection && (device == WaylandPortalDevice::kPointer
+                                 ? info.pointer_granted
+                                 : info.keyboard_granted);
 }
 
 #if defined(CROSSDESK_HAS_WAYLAND_CAPTURER) && CROSSDESK_HAS_WAYLAND_CAPTURER
@@ -140,84 +137,45 @@ void WaitForSessionClosed(DBusConnection* connection, SessionClosedState* state,
 
 bool PublishSharedWaylandPortalSession(
     const SharedWaylandPortalSessionInfo& info) {
-  if (!info.connection || info.session_handle.empty() || info.stream_id == 0) {
+  if (!info.connection || info.session_handle.empty() || !info.stream_id)
     return false;
-  }
-
-  std::lock_guard<std::mutex> lock(SharedSessionMutex());
-  if (SharedSessionActive()) {
-    const auto& active_info = SharedSessionInfo();
-    if (active_info.session_handle != info.session_handle &&
-        SharedSessionRefs() > 0) {
-      return false;
-    }
-  }
-
-  const bool same_session =
-      SharedSessionActive() &&
-      SharedSessionInfo().session_handle == info.session_handle;
+  std::lock_guard lock(SharedSessionMutex());
+  if (SharedSessionInfo().connection) return false;
   SharedSessionInfo() = info;
-  SharedSessionActive() = true;
-  if (!same_session || SharedSessionRefs() <= 0) {
-    SharedSessionRefs() = 1;
-  }
   return true;
 }
 
-bool AcquireSharedWaylandPortalSession(bool require_pointer,
-                                       SharedWaylandPortalSessionInfo* out) {
-  if (!out) {
-    return false;
-  }
-
-  std::lock_guard<std::mutex> lock(SharedSessionMutex());
-  if (!SharedSessionActive()) {
-    return false;
-  }
-
+bool AcquireSharedWaylandPortalSession(WaylandPortalDevice device,
+                                      SharedWaylandPortalSessionInfo* out) {
+#if defined(CROSSDESK_HAS_WAYLAND_CAPTURER) && CROSSDESK_HAS_WAYLAND_CAPTURER
+  std::lock_guard lock(SharedSessionMutex());
   const auto& info = SharedSessionInfo();
-  if (require_pointer && !info.pointer_granted) {
-    return false;
-  }
-
-  ++SharedSessionRefs();
+  if (!out || !IsGranted(info, device)) return false;
   *out = info;
+  dbus_connection_ref(info.connection);
   return true;
+#else
+  (void)device;
+  (void)out;
+  return false;
+#endif
 }
 
-bool ReleaseSharedWaylandPortalSession(DBusConnection** connection_out,
-                                       std::string* session_handle_out) {
-  if (connection_out) {
-    *connection_out = nullptr;
-  }
-  if (session_handle_out) {
-    session_handle_out->clear();
-  }
+bool HasSharedWaylandPortalDevice(WaylandPortalDevice device) {
+  std::lock_guard lock(SharedSessionMutex());
+  return IsGranted(SharedSessionInfo(), device);
+}
 
-  std::lock_guard<std::mutex> lock(SharedSessionMutex());
-  if (!SharedSessionActive()) {
-    return false;
-  }
+bool IsSharedWaylandPortalSessionCurrent(DBusConnection* connection,
+                                        const std::string& handle) {
+  std::lock_guard lock(SharedSessionMutex());
+  return connection && SharedSessionInfo().connection == connection &&
+         SharedSessionInfo().session_handle == handle;
+}
 
-  if (SharedSessionRefs() > 0) {
-    --SharedSessionRefs();
-  }
-
-  if (SharedSessionRefs() > 0) {
-    return true;
-  }
-
-  if (connection_out) {
-    *connection_out = SharedSessionInfo().connection;
-  }
-  if (session_handle_out) {
-    *session_handle_out = SharedSessionInfo().session_handle;
-  }
-
-  SharedSessionInfo() = SharedWaylandPortalSessionInfo{};
-  SharedSessionActive() = false;
-  SharedSessionRefs() = 0;
-  return true;
+void UnpublishSharedWaylandPortalSession(DBusConnection* connection) {
+  std::lock_guard lock(SharedSessionMutex());
+  if (SharedSessionInfo().connection == connection) SharedSessionInfo() = {};
 }
 
 void CloseWaylandPortalSessionAndConnection(DBusConnection* connection,

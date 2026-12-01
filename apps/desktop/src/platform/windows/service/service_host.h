@@ -18,15 +18,15 @@
 
 namespace crossdesk {
 
-inline constexpr wchar_t kCrossDeskServiceName[] = L"CrossDeskService";
-inline constexpr wchar_t kCrossDeskServiceDisplayName[] = L"CrossDesk Service";
-inline constexpr wchar_t kCrossDeskServicePipeName[] =
-    L"\\\\.\\pipe\\CrossDeskService";
+inline constexpr wchar_t kNextDeskServiceName[] = L"NextDeskService";
+inline constexpr wchar_t kNextDeskServiceDisplayName[] = L"NextDesk Service";
+inline constexpr wchar_t kNextDeskServicePipeName[] =
+    L"\\\\.\\pipe\\NextDeskService";
 
-class CrossDeskServiceHost {
+class NextDeskServiceHost {
  public:
-  CrossDeskServiceHost();
-  ~CrossDeskServiceHost();
+  NextDeskServiceHost();
+  ~NextDeskServiceHost();
 
   int RunAsService();
   int RunInConsole();
@@ -182,10 +182,10 @@ class CrossDeskServiceHost {
   std::string secure_input_helper_interactive_stage_;
   std::string secure_input_helper_interactive_desktop_;
 
-  static CrossDeskServiceHost* instance_;
+  static NextDeskServiceHost* instance_;
 };
 
-bool IsCrossDeskServiceInstalled();
+bool IsNextDeskServiceInstalled();
 enum class ServiceRegistrationState {
   not_installed,
   current,
@@ -194,18 +194,18 @@ enum class ServiceRegistrationState {
 };
 // start_type receives the registered start type, or SERVICE_DEMAND_START when
 // the service is not installed.
-ServiceRegistrationState QueryCrossDeskServiceRegistration(
+ServiceRegistrationState QueryNextDeskServiceRegistration(
     const std::wstring& binary_path, DWORD* error_code = nullptr,
     DWORD* start_type = nullptr);
-bool InstallCrossDeskService(const std::wstring& binary_path);
+bool InstallNextDeskService(const std::wstring& binary_path);
 // Switch between boot and on-demand start; a missing service counts as
 // disabled.
-bool SetCrossDeskServiceAutoStart(bool enabled);
-bool RepairCrossDeskService(const std::wstring& binary_path);
-bool UninstallCrossDeskService();
-bool StartCrossDeskService();
-bool StopCrossDeskService(DWORD timeout_ms = 20000);
-std::string QueryCrossDeskService(const std::string& command,
+bool SetNextDeskServiceAutoStart(bool enabled);
+bool RepairNextDeskService(const std::wstring& binary_path);
+bool UninstallNextDeskService();
+bool StartNextDeskService();
+bool StopNextDeskService(DWORD timeout_ms = 20000);
+std::string QueryNextDeskService(const std::string& command,
                                   DWORD timeout_ms = 1000);
 std::string SendCrossDeskSecureDesktopKeyInput(int key_code, bool is_down,
                                                uint32_t scan_code = 0,

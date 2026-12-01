@@ -73,7 +73,7 @@ final class BackgroundSession implements NativeSession.Listener {
         if (info != null) {
             platform = info.optString("platform", "");
             JSONArray values = info.optJSONArray("displays"); if (values != null) displays = values;
-            if (videoSettings != null) videoSettings.setSupported(info.optBoolean("supports_video_settings", false));
+            if (videoSettings != null) videoSettings.hostInfo(info);
         }
     }
     @Override public void videoSize(int w, int h) {

@@ -1,0 +1,316 @@
+// Application shell design tokens and primitives.
+// A light two-pane layout: a quiet navigation rail on the left and a white
+// work surface on the right. Type sizes step 11 / 12 / 13 / 21 / 34 so the
+// hierarchy stays legible at 100% and 125% display scaling.
+export global ShellStyle {
+    // Surfaces
+    out property <color> window: #ffffff;
+    out property <color> rail: #fbfbfd;
+    out property <color> rail-border: #eef0f4;
+    out property <color> surface: #ffffff;
+    out property <color> card: #f7f9fc;
+    out property <color> card-hover: #f2f6fd;
+    out property <color> border: #e9edf3;
+    out property <color> border-strong: #dfe5ee;
+
+    // Interaction
+    out property <color> hover: #f2f5f9;
+    out property <color> pressed: #e8edf4;
+    out property <color> selected: #eaf1fe;
+    out property <color> selected-hover: #e0eafd;
+    out property <color> selected-text: #1d4ed8;
+    out property <color> accent: #2f6bff;
+    out property <color> accent-hover: #4177ff;
+    out property <color> accent-pressed: #2757d8;
+    out property <color> accent-soft: #d9e6ff;
+    out property <color> accent-wash: #f4f8ff;
+
+    // Text
+    out property <color> text: #111827;
+    out property <color> secondary: #5f6b7a;
+    out property <color> tertiary: #98a2b3;
+    out property <color> on-accent: #ffffff;
+
+    // Status
+    out property <color> success: #0fa968;
+    out property <color> success-soft: #e9f8f0;
+    out property <color> warning: #b8760a;
+    out property <color> warning-soft: #fdf4e3;
+    out property <color> danger: #dc4a4f;
+    out property <color> danger-soft: #fdecec;
+
+    // Metrics
+    out property <length> rail-width: 248px;
+    out property <length> rail-padding: 16px;
+    out property <length> content-padding: 24px;
+    out property <length> titlebar: 44px;
+    out property <length> radius-card: 16px;
+    out property <length> radius-row: 12px;
+    out property <length> radius-tile: 8px;
+    out property <length> radius-control: 12px;
+    out property <color> shadow-tint: #0f172a14;
+}
+
+// Font Awesome solid glyph with fixed geometry.
+export component ShellIcon inherits Text {
+    in property <string> glyph;
+    in property <length> size: 16px;
+    in property <color> tint: ShellStyle.secondary;
+    text: root.glyph;
+    font-family: "Font Awesome 6 Free";
+    font-weight: 900;
+    font-size: root.size;
+    color: root.tint;
+    horizontal-alignment: center;
+    vertical-alignment: center;
+    accessible-role: none;
+}
+
+// Rounded status label such as "online" or "offline".
+export component ShellPill inherits Rectangle {
+    in property <string> text;
+    in property <color> tint: ShellStyle.secondary;
+    in property <color> fill: ShellStyle.card;
+    in property <bool> dot: false;
+    preferred-width: pill-label.preferred-width + (root.dot ? 32px : 24px);
+    preferred-height: 24px;
+    height: 24px;
+    border-radius: 12px;
+    background: root.fill;
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.text;
+    if root.dot: Rectangle {
+        x: 12px;
+        y: (parent.height - self.height) / 2;
+        width: 5px;
+        height: 5px;
+        border-radius: 2.5px;
+        background: root.tint;
+    }
+    pill-label := Text {
+        x: root.dot ? 20px : 12px;
+        y: 0px;
+        width: parent.width - self.x - 12px;
+        height: parent.height;
+        text: root.text;
+        color: root.tint;
+        font-size: 12px;
+        font-weight: 400;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: none;
+    }
+}
+
+export component ShellSectionHeader inherits Rectangle {
+    in property <string> label;
+    in property <string> arrow;
+    in property <bool> expanded;
+    callback toggled;
+    height: 24px;
+    forward-focus: header-focus;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-expandable: true;
+    accessible-expanded: root.expanded;
+    accessible-action-default => { root.toggled(); }
+    background: header-focus.has-focus || header-touch.has-hover ? ShellStyle.hover : transparent;
+    border-radius: ShellStyle.radius-row;
+
+    Text {
+        x: 0px; y: 0px; width: parent.width - 32px; height: parent.height;
+        text: root.label;
+        color: ShellStyle.secondary;
+        font-size: 12px;
+        font-weight: 600;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: none;
+    }
+    ShellIcon {
+        x: parent.width - 20px; y: 0px; width: 16px; height: parent.height;
+        glyph: root.arrow;
+        size: 8px;
+        tint: ShellStyle.secondary;
+    }
+    header-focus := FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == " " {
+                root.toggled();
+                return accept;
+            }
+            return reject;
+        }
+        header-touch := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.toggled(); }
+        }
+    }
+}
+
+// Navigation row used by both rail sections.
+export component ShellRow inherits Rectangle {
+    in property <string> title;
+    in property <string> subtitle;
+    in property <string> glyph;
+    in property <bool> selected: false;
+    in property <bool> status-dot: false;
+    in property <bool> status-online: false;
+    in property <string> status-label;
+    in property <color> glyph-tint: ShellStyle.secondary;
+    in property <color> tile: ShellStyle.hover;
+    in property <bool> compact: false;
+    callback clicked;
+    height: root.compact ? 38px : 50px;
+    border-radius: ShellStyle.radius-row;
+    accessible-role: AccessibleRole.button;
+    accessible-label: root.title + (root.status-label == "" ? "" : " · " + root.status-label);
+    accessible-action-default => { row-touch.clicked(); }
+
+    row-touch := TouchArea {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    background: row-touch.pressed ? ShellStyle.pressed
+        : row-touch.has-hover ? (root.selected ? ShellStyle.selected-hover : ShellStyle.hover)
+        : root.selected ? ShellStyle.selected : transparent;
+    animate background { duration: 110ms; easing: ease-out; }
+
+    Rectangle {
+        x: 8px;
+        y: (parent.height - self.height) / 2;
+        width: root.compact ? 24px : 32px;
+        height: self.width;
+        border-radius: ShellStyle.radius-tile;
+        background: root.tile;
+        ShellIcon {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+            glyph: root.glyph;
+            size: root.compact ? 12px : 12px;
+            tint: root.glyph-tint;
+        }
+    }
+    if root.status-dot: Rectangle {
+        x: parent.width - 24px;
+        y: (parent.height - self.height) / 2;
+        width: 16px;
+        height: 16px;
+        border-radius: self.width / 2;
+        background: root.status-online ? #ddf4e8 : #edf0f4;
+        animate background { duration: 140ms; easing: ease-out; }
+        Rectangle {
+            x: 4px;
+            y: 4px;
+            width: 8px;
+            height: 8px;
+            border-radius: self.width / 2;
+            background: root.status-online ? ShellStyle.success : #8895a7;
+            animate background { duration: 140ms; easing: ease-out; }
+        }
+    }
+    Text {
+        x: root.compact ? 41px : 50px;
+        y: root.subtitle == "" || root.compact ? 0px : 7px;
+        height: root.subtitle == "" || root.compact ? parent.height : 20px;
+        width: parent.width - self.x - (root.status-dot ? 24px : 12px);
+        text: root.title;
+        color: root.selected ? ShellStyle.selected-text : ShellStyle.text;
+        font-size: 12px;
+        font-weight: root.selected ? 600 : 500;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: none;
+    }
+    if root.subtitle != "" && !root.compact: Text {
+        x: 50px;
+        y: 24px;
+        height: 16px;
+        width: parent.width - self.x - (root.status-dot ? 24px : 12px);
+        text: root.subtitle;
+        color: ShellStyle.tertiary;
+        font-size: 12px;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: none;
+    }
+}
+
+// Ghost action button used by the strip under the preview.
+export component ShellAction inherits Rectangle {
+    in property <string> glyph;
+    in property <string> label;
+    in property <bool> enabled: true;
+    in property <bool> active: false;
+    callback clicked;
+    height: 32px;
+    border-radius: ShellStyle.radius-control;
+    opacity: root.enabled ? 1 : 0.38;
+    accessible-role: AccessibleRole.button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { action-touch.clicked(); } }
+
+    action-touch := TouchArea {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    background: !root.enabled ? transparent
+        : action-touch.pressed ? ShellStyle.pressed
+        : action-touch.has-hover ? ShellStyle.hover
+        : transparent;
+    animate background { duration: 110ms; easing: ease-out; }
+
+    // Both children share one 20px line box so the glyph and the label sit on
+    // the same visual centre instead of the glyph floating to the top.
+    HorizontalLayout {
+        y: (parent.height - 20px) / 2;
+        width: parent.width;
+        height: 20px;
+        alignment: center;
+        spacing: 8px;
+        ShellIcon {
+            width: 16px;
+            height: 20px;
+            glyph: root.glyph;
+            size: 12px;
+            tint: root.active ? ShellStyle.text : ShellStyle.secondary;
+        }
+        Text {
+            height: 20px;
+            text: root.label;
+            color: root.active ? ShellStyle.text : ShellStyle.secondary;
+            font-size: 12px;
+            font-weight: root.active ? 600 : 500;
+            vertical-alignment: center;
+            horizontal-stretch: 0;
+            accessible-role: none;
+        }
+    }
+}
+
+// Horizontal hairline; the caller supplies the width.
+export component ShellLine inherits Rectangle {
+    height: 1px;
+    background: ShellStyle.border;
+}
+
+// Vertical hairline for layout rows; the layout supplies the height.
+export component ShellVLine inherits Rectangle {
+    width: 1px;
+    vertical-stretch: 1;
+    background: ShellStyle.border;
+}

@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <nlohmann/json.hpp>
 #include <fstream>
 #include <iomanip>
@@ -37,6 +38,51 @@ namespace {
 // Keep enough detail for high-DPI cards, independently of the display used
 // when the session closes. Preserve the source aspect ratio without bars.
 constexpr int kPreviewMaxEdge = 1024;
+constexpr int kWallpaperMaxEdge = 960;
+
+#ifdef _WIN32
+std::string ReadLocalWallpaperPreview() {
+  wchar_t path[MAX_PATH]{};
+  if (!SystemParametersInfoW(SPI_GETDESKWALLPAPER, MAX_PATH, path, 0) || !path[0])
+    return {};
+  const std::filesystem::path file(path);
+  std::error_code error;
+  const auto size = std::filesystem::file_size(file, error);
+  if (error || !size || size > 32 * 1024 * 1024) return {};
+  std::ifstream input(file, std::ios::binary);
+  std::vector<unsigned char> bytes(static_cast<std::size_t>(size));
+  if (!input.read(reinterpret_cast<char*>(bytes.data()), bytes.size())) return {};
+  const auto source_size = static_cast<int>(bytes.size());
+  int width = 0, height = 0, channels = 0;
+  if (!stbi_info_from_memory(bytes.data(), source_size, &width, &height, &channels) ||
+      width <= 0 || height <= 0 || int64_t(width) * height > 40'000'000)
+    return {};
+  const std::unique_ptr<unsigned char, decltype(&stbi_image_free)> pixels(
+      stbi_load_from_memory(bytes.data(), source_size, &width, &height, &channels, 4),
+      stbi_image_free);
+  if (!pixels) return {};
+  const auto append = [](void* context, void* chunk, int count) {
+    static_cast<std::string*>(context)->append(static_cast<const char*>(chunk), count);
+  };
+  const int source_edge = std::max(width, height);
+  for (const int edge : {kWallpaperMaxEdge, 720, 480, 320, 240}) {
+    const int target_edge = std::min(edge, source_edge);
+    const int fitted_width = std::max(1, width * target_edge / source_edge);
+    const int fitted_height = std::max(1, height * target_edge / source_edge);
+    std::vector<unsigned char> scaled(size_t(fitted_width) * fitted_height * 4);
+    if (libyuv::ARGBScale(pixels.get(), width * 4, width, height, scaled.data(),
+                          fitted_width * 4, fitted_width, fitted_height,
+                          libyuv::kFilterBox) != 0)
+      return {};
+    std::string jpeg;
+    if (stbi_write_jpg_to_func(append, &jpeg, fitted_width, fitted_height, 4,
+                               scaled.data(), edge >= 720 ? 78 : 68) &&
+        jpeg.size() <= Thumbnail::kMaxWallpaperBytes)
+      return jpeg;
+  }
+  return {};
+}
+#endif
 
 bool ScaleNv12ToABGR(const char* src, int src_w, int src_h, int dst_w,
                      int dst_h, uint8_t* dst_rgba) {
@@ -198,6 +244,9 @@ bool Thumbnail::ReadRecord(const std::filesystem::path& path,
     if (save_previews_ && std::filesystem::is_regular_file(image)) {
       connection->image_path = image;
     }
+    const auto wallpaper = path.parent_path() / (connection->remote_id + ".wallpaper.jpg");
+    if (save_previews_ && std::filesystem::is_regular_file(wallpaper))
+      connection->wallpaper_path = wallpaper;
     return true;
   } catch (const nlohmann::json::exception&) {
     return false;
@@ -332,13 +381,63 @@ int Thumbnail::LoadThumbnailLocked(
       if (it != records.end()) {
         recent_connections.emplace_back(ConnectionKey(it->second), it->second);
       }
-    } else if (!save_previews_ && path.extension() == ".png") {
+    } else if (!save_previews_ && (path.extension() == ".png" ||
+                (path.extension() == ".jpg" && path.stem().extension() == ".wallpaper"))) {
       std::error_code error;
       std::filesystem::remove(path, error);
       if (error) result = -1;
     }
   }
   return result;
+}
+
+std::string Thumbnail::LocalWallpaperPreview() {
+#ifdef _WIN32
+  static std::mutex cache_mutex;
+  static std::string jpeg;
+  using Clock = std::chrono::steady_clock;
+  static auto next_read = Clock::time_point::min();
+  std::lock_guard lock(cache_mutex);
+  if (Clock::now() >= next_read) {
+    jpeg = ReadLocalWallpaperPreview();
+    next_read = Clock::now() + std::chrono::seconds(5);
+  }
+  return jpeg;
+#else
+  return {};
+#endif
+}
+
+bool Thumbnail::SaveWallpaper(const std::string& record_id, const std::string& jpeg) {
+  if ((!IsRemoteId(record_id) && !IsLanRecordId(record_id)) || jpeg.size() < 3 ||
+      jpeg.size() > kMaxWallpaperBytes || jpeg.compare(0, 3, "\xff\xd8\xff") != 0)
+    return false;
+  int width = 0, height = 0, channels = 0;
+  if (!stbi_info_from_memory(reinterpret_cast<const unsigned char*>(jpeg.data()),
+                             static_cast<int>(jpeg.size()), &width, &height, &channels) ||
+      width <= 0 || height <= 0 || width > kWallpaperMaxEdge || height > kWallpaperMaxEdge)
+    return false;
+
+  std::lock_guard lock(mutex_);
+  if (!save_previews_) return false;
+  const auto destination = std::filesystem::path(save_path_) / (record_id + ".wallpaper.jpg");
+  auto temporary = destination;
+  temporary += ".tmp";
+  std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
+  output.write(jpeg.data(), jpeg.size());
+  output.close();
+  std::error_code error;
+  if (output) {
+#ifdef _WIN32
+    if (MoveFileExW(temporary.c_str(), destination.c_str(), MOVEFILE_REPLACE_EXISTING))
+      return true;
+#else
+    std::filesystem::rename(temporary, destination, error);
+    if (!error) return true;
+#endif
+  }
+  std::filesystem::remove(temporary, error);
+  return false;
 }
 
 bool Thumbnail::DecodeImage(const std::filesystem::path& image_path,
@@ -352,9 +451,16 @@ bool Thumbnail::DecodeImage(const std::filesystem::path& image_path,
   *width = *height = 0;
   int source_width = 0, source_height = 0, channels = 0;
   std::unique_lock lock(mutex_);
+#ifdef _WIN32
+  auto* image_file = _wfopen(image_path.c_str(), L"rb");
+#else
+  auto* image_file = std::fopen(image_path.c_str(), "rb");
+#endif
+  if (!image_file) return false;
   const std::unique_ptr<unsigned char, decltype(&stbi_image_free)> pixels(
-      stbi_load(image_path.string().c_str(), &source_width, &source_height,
-                &channels, 4), stbi_image_free);
+      stbi_load_from_file(image_file, &source_width, &source_height, &channels, 4),
+      stbi_image_free);
+  std::fclose(image_file);
   lock.unlock();
   if (!pixels || source_width <= 0 || source_height <= 0)
     return false;
@@ -411,7 +517,7 @@ bool Thumbnail::DecodeImage(const std::filesystem::path& image_path,
 int Thumbnail::DeleteThumbnail(const std::string& filename_keyword) {
   std::lock_guard lock(mutex_);
   if (IsLanRecordId(filename_keyword)) {
-    for (const auto* extension : {".json", ".png"})
+    for (const auto* extension : {".json", ".png", ".wallpaper.jpg"})
       std::filesystem::remove(std::filesystem::path(save_path_) /
                               (filename_keyword + extension));
     return 0;

@@ -32,8 +32,14 @@
 #include "runtime/net_traffic_stats_cache.h"
 #include "runtime/received_video_stats.h"
 #include "runtime/connection_auth_state.h"
+#include "runtime/wayland_sharing_state.h"
 
 namespace crossdesk {
+
+inline constexpr unsigned kVideoQualityChanged = 1;
+inline constexpr unsigned kVideoFrameRateChanged = 2;
+inline constexpr unsigned kVideoBitrateChanged = 8;
+inline constexpr unsigned kVideoPreferenceChanged = 4;
 class PeerEventHandler;
 class VideoRenderer;
 namespace lan {
@@ -124,6 +130,7 @@ struct RemoteSession {
   std::string audio_label_ = kAudioStream;
   std::string data_label_ = kDataStream;
   std::string mouse_label_ = kMouseStream;
+  std::string touch_label_ = kTouchStream;
   std::string keyboard_label_ = kKeyboardStream;
   std::string file_label_ = kFileStream;
   std::string control_data_label_ = kControlStream;
@@ -180,6 +187,11 @@ struct RemoteSession {
   std::atomic<bool> last_focused_stream_{false};
   std::atomic<bool> stream_window_open_{true};
   std::string remote_host_name_;
+  std::atomic<WaylandSharingState> remote_wayland_sharing_{WaylandSharingState::kUnknown};
+  std::atomic<bool> wallpaper_supported_ = false;
+  enum class WallpaperState { idle, waiting, received };
+  std::atomic<WallpaperState> wallpaper_state_ = WallpaperState::idle;
+  std::string pending_wallpaper_;  // guarded by remote_version_mutex_
   // Host metadata and dismissal state belong to this connection and are
   // protected by remote_version_mutex_.
   std::mutex remote_version_mutex_;
@@ -194,6 +206,9 @@ struct RemoteSession {
   // Requested and confirmed settings for this remote session only.
   VideoSettings video_settings_{2, 60, 1};
   bool video_settings_supported_ = false;
+  std::vector<int> video_frame_rates_{30, 60};
+  unsigned video_settings_changed_fields_ = 0;
+  VideoSettings saved_video_settings_{2, 60, 1, 0, false};
   VideoSettings applied_video_settings_{2, 60, 1, 0, false};
   bool video_settings_pending_ = false;
   bool video_settings_failed_ = false;

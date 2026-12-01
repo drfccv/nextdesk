@@ -15,12 +15,13 @@ void GuiRuntime::RegisterStreams(MiniRtcPeerPtr* peer, size_t displays) {
   MiniRtcAddAudioStream(peer, audio_label_.c_str());
   MiniRtcAddDataStream(peer, data_label_.c_str(), false);
   for (const auto& label :
-       {mouse_label_, keyboard_label_, control_data_label_, file_label_,
-        file_feedback_label_, clipboard_label_})
+       {mouse_label_, touch_label_, keyboard_label_, control_data_label_,
+        file_label_, file_feedback_label_, clipboard_label_})
     MiniRtcAddDataStream(peer, label.c_str(), true);
   MiniRtcAddDataStream(peer, kClipboardFilesStream, true);
 }
 void GuiRuntime::InitializeLan() {
+  InitializeIncomingControl();
   if (unattended_host_ || stopping_ || lan_ ||
       !config_center_->IsIpDirectEnabled()) return;
 #if defined(__linux__) && !defined(__OHOS__)
@@ -119,6 +120,7 @@ void GuiRuntime::InitializeLan() {
   try {
     lan_ = std::make_unique<lan::SessionManager>(
         path_manager_->GetConfigPath() / "lan", std::move(hooks));
+    lan_->SetIngressAllowed(AllowIncomingControl());
   } catch (const std::exception& error) {
     lan_error_ = error.what();
     LOG_ERROR("LAN initialization failed: {}", error.what());
@@ -187,7 +189,7 @@ int GuiRuntime::WithController(
     const std::string& id,
     const std::function<int(MiniRtcPeerPtr*, const std::string&)>& operation,
     bool require_trusted) {
-  if (require_trusted && !TrustedControllerAllowed(id)) return -1;
+  if (!AllowIncomingControl() || (require_trusted && !TrustedControllerAllowed(id))) return -1;
   std::shared_lock lock(remote_sessions_mutex_);
   auto it = lan_controllers_.find(id);
   auto events = it == lan_controllers_.end() ? peer_events_ : it->second.events;
@@ -210,6 +212,7 @@ int GuiRuntime::SendControllerData(const std::string& id, const char* data,
 }
 std::vector<std::string> GuiRuntime::ConnectedControllers() {
   std::vector<std::string> ids;
+  if (!AllowIncomingControl()) return ids;
   std::shared_lock lock(connection_status_mutex_);
   ids.reserve(connection_status_.size());
   for (const auto& [id, status] : connection_status_)

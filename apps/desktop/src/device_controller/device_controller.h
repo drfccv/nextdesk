@@ -37,6 +37,18 @@ class MouseController : public DeviceController {
   virtual unsigned ReleasePressedButtons(unsigned mask = 7) = 0;
   virtual void UpdateDisplayInfoList(
       const std::vector<DisplayInfo>&) {}
+
+  // Multi-point touch ("tablet touch"). Backends without real touch injection
+  // keep these defaults, so the host never advertises a capability it cannot
+  // deliver. A batched frame is one RemoteAction carrying every contact.
+  virtual bool SupportsTouchInput() const { return false; }
+  virtual int SendTouchCommand(RemoteAction remote_action, int display_index) {
+    (void)remote_action;
+    (void)display_index;
+    return -1;
+  }
+  // Lifts every contact this backend still holds; must not need geometry.
+  virtual void ReleaseTouchPoints() {}
 };
 
 class KeyboardCapturer : public DeviceController {

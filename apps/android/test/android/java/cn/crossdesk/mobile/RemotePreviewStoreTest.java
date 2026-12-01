@@ -49,6 +49,88 @@ public class RemotePreviewStoreTest {
         Bitmap loaded=load("server:1","123456789");assertNotNull(loaded);assertEquals(640,loaded.getWidth());assertEquals(360,loaded.getHeight());assertTrue(Color.green(loaded.getPixel(320,180))>240);loaded.recycle();
     }
 
+    private static String encodedWallpaper() {
+        Bitmap original = solid(Color.RED);
+        var jpeg = new ByteArrayOutputStream();
+        assertTrue(original.compress(Bitmap.CompressFormat.JPEG, 80, jpeg));
+        original.recycle();
+        return android.util.Base64.encodeToString(jpeg.toByteArray(), android.util.Base64.NO_WRAP);
+    }
+
+    @Test public void wallpaperWorksWithScreenshotsOffAndRemainsServerScoped() throws Exception {
+        assertNull(store.beginWallpaper("server", "1"));
+        options.edit().putBoolean("networkConsent", true).commit();
+        assertNull(store.begin("server", "1"));
+        var wallpaper = store.beginWallpaper("server", "1");
+        String encoded = encodedWallpaper();
+        store.saveWallpaper(wallpaper, encoded);
+        flush();
+        assertNull(load("other-server", "1"));
+        Bitmap loaded = load("server", "1");
+        assertNotNull(loaded);
+        assertTrue(Color.red(loaded.getPixel(320, 180)) > 240);
+        loaded.recycle();
+
+        options.edit().putBoolean("networkConsent", false).commit();
+        store.enforceConsent();
+        store.saveWallpaper(wallpaper, encoded);
+        flush();
+        assertNull(load("server", "1"));
+        assertFalse(new File(store.directory, wallpaper.key + ".wallpaper.jpg").exists());
+    }
+
+    @Test public void wallpaperWinsOverScreenshotAndEachSwitchClearsOnlyItsOwnImages() throws Exception {
+        enable();
+        var screenshot = store.begin("server", "1");
+        var wallpaper = store.beginWallpaper("server", "1");
+        store.saveWallpaper(wallpaper, encodedWallpaper());
+        store.save(screenshot, solid(Color.BLUE));
+        flush();
+        Bitmap loaded = load("server", "1");
+        assertNotNull(loaded);
+        assertTrue(Color.red(loaded.getPixel(320, 180)) > 240);
+        loaded.recycle();
+
+        store.setWallpaperEnabled(false);
+        store.saveWallpaper(wallpaper, encodedWallpaper());
+        flush();
+        loaded = load("server", "1");
+        assertNotNull(loaded);
+        assertTrue(Color.blue(loaded.getPixel(320, 180)) > 240);
+        loaded.recycle();
+        assertFalse(new File(store.directory, wallpaper.key + ".wallpaper.jpg").exists());
+
+        store.setWallpaperEnabled(true);
+        store.saveWallpaper(store.beginWallpaper("server", "1"), encodedWallpaper());
+        store.setEnabled(false);
+        flush();
+        loaded = load("server", "1");
+        assertNotNull(loaded);
+        assertTrue(Color.red(loaded.getPixel(320, 180)) > 240);
+        loaded.recycle();
+        assertFalse(new File(store.directory, screenshot.key + ".jpg").exists());
+        store.remove("server", "1");
+        flush();
+        assertNull(load("server", "1"));
+    }
+
+    @Test public void oldWallpaperSurvivesClearingTheLegacyScreenshotIndex() throws Exception {
+        enable();
+        var wallpaper = store.beginWallpaper("server", "1");
+        store.saveWallpaper(wallpaper, encodedWallpaper());
+        flush();
+        index.edit().remove("wallpapers").putStringSet("files", Collections.singleton(wallpaper.key)).commit();
+        store.io.shutdown();
+        store = new RemotePreviewStore(store.directory, options, index);
+        store.setEnabled(false);
+        flush();
+        store.io.shutdown();
+        store = new RemotePreviewStore(store.directory, options, index);
+        Bitmap loaded = load("server", "1");
+        assertNotNull(loaded);
+        loaded.recycle();
+    }
+
     @Test public void disablingDeletesFilesAndInvalidatesInFlightCapture()throws Exception{
         enable();var capture=store.begin("server","1");store.save(capture,solid(Color.BLUE));flush();
         store.setEnabled(false);store.save(capture,solid(Color.RED));flush();

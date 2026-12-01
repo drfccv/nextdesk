@@ -16,6 +16,7 @@
 #include "platform.h"
 #include "rd_log.h"
 #include "shared_cursor_state.h"
+#include "wayland_eis_input.h"
 #include "wayland_portal_shared.h"
 
 namespace crossdesk {
@@ -55,11 +56,6 @@ int ScreenCapturerWayland::Init(const int fps, cb_desktop_data cb) {
     return -1;
   }
 
-  if (!CheckPortalAvailability()) {
-    LOG_ERROR("xdg-desktop-portal screencast service is unavailable");
-    return -1;
-  }
-
   if (!EnsurePipeWireRuntimeAvailable()) {
     LOG_ERROR("Wayland screen capturer requires PipeWire 0.3 runtime");
     return -1;
@@ -67,8 +63,6 @@ int ScreenCapturerWayland::Init(const int fps, cb_desktop_data cb) {
 
   fps_ = fps;
   callback_ = cb;
-  pointer_granted_ = false;
-  shared_session_registered_ = false;
   cursor_metadata_enabled_ = false;
   cursor_metadata_seen_ = false;
   cursor_metadata_missing_buffers_ = 0;
@@ -106,6 +100,9 @@ int ScreenCapturerWayland::Start(bool show_cursor) {
     return 0;
   }
 
+  if (thread_.joinable()) thread_.join();
+  finished_ = false;
+  ready_ = false;
   show_cursor_ = show_cursor;
   cursor_metadata_enabled_ = false;
   cursor_metadata_seen_ = false;
@@ -122,7 +119,10 @@ int ScreenCapturerWayland::Start(bool show_cursor) {
   pipewire_stream_start_ms_.store(0);
   pipewire_last_frame_ms_.store(0);
   running_ = true;
-  thread_ = std::thread([this]() { Run(); });
+  thread_ = std::thread([this]() {
+    Run();
+    finished_ = true;
+  });
   return 0;
 }
 
@@ -168,6 +168,7 @@ int ScreenCapturerWayland::ResetToInitialMonitor() {
 }
 
 std::vector<DisplayInfo> ScreenCapturerWayland::GetDisplayInfoList() {
+  std::lock_guard lock(displays_mutex_);
   return display_info_list_;
 }
 
@@ -186,9 +187,10 @@ void ScreenCapturerWayland::Run() {
            SetupPipeWireStream(config.relaxed_connect, config.mode);
   };
   auto setup_pipeline = [this, &setup_pipewire]() -> bool {
-    return ConnectSessionBus() && CreatePortalSession() &&
-           SelectPortalDevices() && SelectPortalSource() &&
-           StartPortalSession() && setup_pipewire();
+    return ConnectSessionBus() && DiscoverPortalCapabilities() &&
+           CreatePortalSession() && WatchPortalSession() &&
+           (!requested_devices_ || SelectPortalDevices()) && SelectPortalSource() &&
+           StartPortalSession() && PortalSessionIsOpen() && setup_pipewire();
   };
 
   if (!setup_pipeline()) {
@@ -198,7 +200,17 @@ void ScreenCapturerWayland::Run() {
     CleanupDbus();
     return;
   }
-  while (running_) {
+  if (running_ && PortalSessionIsOpen() && ConnectPortalEis()) {
+    PublishPortalSession();
+    ready_ = true;
+  } else {
+    running_ = false;
+  }
+  while (running_ && PortalSessionIsOpen()) {
+    if (eis_ && !eis_->Poll()) {
+      LOG_WARN("Wayland EIS sender disconnected; stopping the portal session");
+      break;
+    }
     if (!paused_) {
       const int64_t now = NowMs();
       const int64_t stream_start = pipewire_stream_start_ms_.load();
@@ -256,6 +268,9 @@ void ScreenCapturerWayland::Run() {
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
   }
 
+  UnpublishSharedWaylandPortalSession(dbus_connection_);
+  ready_ = false;
+  running_ = false;
   CleanupPipeWire();
   if (!session_handle_.empty()) {
     std::this_thread::sleep_for(kPipeWireCloseSettleDelay);

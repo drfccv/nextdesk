@@ -20,16 +20,18 @@ interface Command {
   logs?: string; certificates?: string; directory?: string; previewDirectory?: string; remote?: string; password?: string; version?: string;
   id?: string; x?: number; y?: number; flag?: number; scroll?: number; code?: number; down?: boolean;
   index?: number; muted?: boolean; visible?: boolean; text?: string; message?: Object; quality?: number; frameRate?: number;
-  preference?: number; blockLocalInput?: boolean; request?: number; path?: string; name?: string; body?: string; local?: boolean;
+  preference?: number; blockLocalInput?: boolean; request?: number; path?: string; name?: string;
+  seq?: number; phase?: number; ids?: number[]; xs?: number[]; ys?: number[]; ps?: number[];
+  kbps?: number;
 }
-interface NativeEvent {
+interface NativeEvent { kbps?: number; accepted?: boolean; netLatency?: number; decodeLatency?: number;
   type: string; session: number; connection?: number; status?: number; controller?: boolean; generation?: number;
   id?: string; identity?: string; message?: Object; report?: NetworkReport; width?: number; height?: number;
   frame?: number; latency?: number; latencyCount?: number; text?: string; reason?: string; name?: string; progress?: number;
-  sending?: boolean; path?: string; ok?: boolean; request?: number | string; latest?: string;
+  sending?: boolean; path?: string; ok?: boolean; request?: number | string;
 }
 export interface RemoteDisplay { name: string; }
-interface HostInfo { host_name: string; platform: string; app_version: string; supports_video_settings: boolean; displays: RemoteDisplay[]; display_resolutions?: ResolutionDisplay[]; }
+interface HostInfo { host_name: string; platform: string; supports_video_settings: boolean; supports_device_wallpaper?: boolean; supports_touch?: boolean; video_frame_rates?: number[]; displays: RemoteDisplay[]; display_resolutions?: ResolutionDisplay[]; }
 interface SettingAck { quality: number; frame_rate: number; preference: number; request_id: number; accepted: boolean; }
 interface ServiceStatus { available: boolean; interactive_stage?: string; }
 interface VideoCodecStatus { encoder: string; }
@@ -37,6 +39,17 @@ interface ControlData { display_resolution?: ResolutionRequest; display_resoluti
 interface PresenceRequest { type: string; devices: string[]; subscribe: boolean; }
 interface SignalType { type: string; }
 interface TrustInfo { pairing: string; fingerprint: string; }
+
+interface ServerAddress { host: string; port: string; }
+
+function parseServerAddress(endpoint: string): ServerAddress | undefined {
+  if (!endpoint) return { host: '', port: '' };
+  const match = /^(\[[0-9a-fA-F:.]+\]|[^:\s\[\]/\\@?#]+):([0-9]{1,5})$/.exec(endpoint);
+  if (!match || match[1].length > 253) return undefined;
+  const port = Number(match[2]);
+  if (port < 1 || port > 65535) return undefined;
+  return { host: match[1], port: String(port) };
+}
 
 @Observed
 export class MobileState {
@@ -46,8 +59,8 @@ export class MobileState {
   privacyAvailable: boolean = false;
   modal: string = '';
   notice: string = '';
-  server: string = 'api.crossdesk.cn';
-  port: string = '9099';
+  server: string = '';
+  port: string = '';
   remote: string = '';
   password: string = '';
   remember: boolean = false;
@@ -59,11 +72,10 @@ export class MobileState {
   relative: boolean = true;
   muted: boolean = false;
   previews: boolean = false;
+  showDeviceWallpaper: boolean = true;
   videoPreference: number = 1;
   autoLandscape: boolean = false;
-  version: string = '0.1.0';
-  update: string = '';
-  updateStatus: string = '';
+  version: string = '1.1.0';
   recent: RecentDevice[] = [];
   recentGroups: string[] = [];
   recentFilter: string | undefined = undefined;
@@ -82,8 +94,13 @@ export class MobileState {
   clipboardText: string = '';
   videoQuality: number = 1;
   videoRate: number = 30;
+  videoRates: number[] = [30, 60];
   videoSelectedPreference: number = 1;
   videoSupported: boolean = false;
+  supportsTouch: boolean = false;
+  bitrateKbps: number = 0;
+  bitratePending: boolean = false;
+  touchMode: boolean = false;
   videoFeedback: string = '';
   resolutionModes: ResolutionMode[] = [];
   resolutionKey: string = '';
@@ -99,6 +116,8 @@ export class MobileState {
   privacyCanLock: boolean = false;
   privacyVisible: boolean = true;
   networkTime: number = 0;
+  netMs: number = -1;
+  decodeMs: number = -1;
   unread: number = 0;
   announcements: AnnouncementItem[] = [];
   announcement?: AnnouncementItem;
@@ -134,14 +153,12 @@ export class MobileController {
   private sendingFile: boolean = false;
   private serviceAvailable: boolean = false;
   private settingsTimeout: number = -1;
-  private versionRequest: number = 0;
-  private localVersionRequest: number = 0;
-  private remoteVersionRequest: number = 0;
-  private checkingLocal: boolean = false;
-  private checkedRemote: boolean = false;
-  private remoteVersion: string = '';
-  private receivedHostInfo: boolean = false;
+  private bitrateTimeout: number = -1;
+  private confirmedBitrateKbps: number = 0;
   private previewEligible: boolean = false;
+  private wallpaperSupported: boolean = false;
+  private wallpaperRequested: boolean = false;
+  private wallpaperReceived: boolean = false;
   private historySaved: boolean = false;
   private previewPending: boolean = false;
   private previewSaved: boolean = false;
@@ -153,11 +170,18 @@ export class MobileController {
     this.context = context; this.store = new MobileStore(context);
     this.resolutionStore = new RemoteResolutionStore((key: string) => this.store.text(key, '[]'),
       (key: string, value: string) => this.store.put(key, value));
-    this.state.consent = this.store.flag('consent'); this.state.server = this.store.text('server', 'api.crossdesk.cn');
-    this.state.port = this.store.text('port', '9099'); this.state.remote = this.store.text('lastRemote');
+    this.state.consent = this.store.flag('consent');
+    const legacyHost = this.store.text('server');
+    const legacyPort = this.store.text('port', '9099');
+    const legacyEndpoint = legacyHost && MobileStore.scope(legacyHost, Number(legacyPort)) !== 'api.crossdesk.cn:9099' ?
+      `${legacyHost}:${legacyPort}` : '';
+    const address = parseServerAddress(this.store.text('serverEndpoint', legacyEndpoint));
+    if (address) { this.state.server = address.host; this.state.port = address.port; }
+    this.state.remote = this.store.text('lastRemote');
     this.state.relative = this.store.flag('relative', true); this.state.videoPreference = this.store.number('videoPreference', 1);
     this.state.autoLandscape = this.store.flag('autoLandscape', false);
     this.state.previews = this.store.flag('previews');
+    this.state.showDeviceWallpaper = this.store.flag('showDeviceWallpaper', true);
     try { this.state.version = bundleManager.getBundleInfoForSelfSync(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT).versionName; } catch {}
     try {
       this.privacy = util.TextDecoder.create('utf-8').decodeWithStream(context.resourceManager.getRawFileContentSync('PRIVACY.md'));
@@ -175,43 +199,69 @@ export class MobileController {
     this.inbox.changed = () => { this.state.announcements = this.inbox.items.slice(); this.state.unread = this.inbox.unread; };
     MobileLifecycle.foreground = () => this.resume(); MobileLifecycle.background = () => this.background(); MobileLifecycle.destroy = () => this.destroy();
     this.history(); this.timer = setInterval(() => this.poll(), 50);
-    if (!this.state.consent) this.state.modal = 'consent'; else this.resume();
+    if (!this.state.consent) this.state.modal = 'consent';
+    else {
+      this.resume();
+      this.showServerSetupHint();
+    }
   }
   private send(command: Command): void { bridge.mobileCommand(JSON.stringify(command)); }
   scope(): string { return MobileStore.scope(this.state.server, Number(this.state.port)); }
+  serverEndpoint(): string { return this.state.server ? `${this.state.server}:${this.state.port}` : ''; }
+  showServerSetupHint(): void {
+    if (!this.state.server && !this.state.modal && !this.store.flag('serverSetupHintDismissed')) {
+      this.state.modal = 'serverSetup';
+    }
+  }
+  dismissServerSetupHint(): void {
+    if (this.state.modal !== 'serverSetup') return;
+    this.state.modal = '';
+    try { this.store.put('serverSetupHintDismissed', true); }
+    catch { /* The hint may appear on the next launch if the preference could not be saved. */ }
+  }
   now(): number { return systemDateTime.getUptime(systemDateTime.TimeType.STARTUP, false); }
   toast(text: string): void { if (this.foreground) promptAction.showToast({ message: text, duration: 3000 }); else this.state.notice = text; }
   async consent(): Promise<void> {
     if (!this.state.privacyAvailable) { this.state.notice = tr("隐私政策无法读取，请重新安装应用"); return; }
-    try { this.store.put('consent', true); this.state.consent = true; this.state.modal = ''; await this.ensureSignal(); this.checkLocal(); }
+    try {
+      this.store.put('consent', true);
+      this.state.consent = true;
+      this.state.modal = '';
+      this.showServerSetupHint();
+      await this.ensureSignal();
+    }
     catch { this.toast(tr("无法保存联网授权，请重试")); }
   }
   revoke(): void {
     this.end(''); this.stopSignal(); this.state.consent = false; this.state.previews = false;
-    this.store.put('consent', false); this.store.put('previews', false); this.store.clearPreviews(); this.history();
-    this.state.update = ''; this.state.updateStatus = ''; this.state.page = 'home'; this.state.modal = 'consent';
+    this.store.put('consent', false); this.store.put('previews', false);
+    this.store.clearPreviews(); this.store.clearWallpapers(); this.history();
+    this.state.page = 'home'; this.state.modal = 'consent';
   }
   resume(): void {
     this.foreground = true; this.platform.resume(); this.syncPrivacy();
-    if (this.state.consent) { this.ensureSignal(); this.checkLocal(); this.inbox.connect(this.state.signal === 1); }
+    if (this.state.consent) { this.ensureSignal(); this.inbox.connect(this.state.signal === 1); }
     else this.state.modal = 'consent';
   }
   background(): void {
     this.foreground = false; this.uiEpoch++; this.release(); this.platform.background();
-    this.localVersionRequest = this.remoteVersionRequest = 0; this.checkingLocal = false; this.inbox.connect(false);
+    this.inbox.connect(false);
     if (!this.state.ready && !this.platform.choosing) { if (this.state.connecting) this.end(''); this.stopSignal(); }
   }
   destroy(): void { this.foreground = false; this.end(''); this.stopSignal(); this.platform.dispose(); if (this.timer >= 0) clearInterval(this.timer); this.timer = -1; }
   private async ensureSignal(): Promise<void> {
     if (!this.foreground || !this.state.consent || this.started || this.starting) return;
+    const hasServer = !!this.state.server;
+    if (!hasServer && !(this.state.connecting && this.connectingId.includes(':'))) return;
     this.starting = true; const session = ++this.session, scope = this.scope();
     try {
-      let identity = await this.store.secret(`identity:${scope}`);
+      let identity = hasServer ? await this.store.secret(`identity:${scope}`) : '';
       const trustKey = await this.store.trustKey();
       // A public ID alone is not a login credential. Discard legacy incomplete records.
       if (identity && !/^[0-9]{9}@.+$/.test(identity)) { await this.store.removeSecret(`identity:${scope}`); identity = ''; }
       if (session !== this.session || !this.foreground || !this.state.consent) return;
-      this.state.signalText = tr("正在连接…"); this.state.signal = 0; this.started = true;
+      if (hasServer) { this.state.signalText = tr("正在连接…"); this.state.signal = 0; }
+      this.started = true;
       this.send({ op: 'start', session: session, server: this.state.server, port: Number(this.state.port), identity: identity,
         trustKey: trustKey, logs: this.context.cacheDir, certificates: '/etc/security/certificates', directory: this.store.directory,
         previewDirectory: this.store.previewDirectory, version: this.state.version });
@@ -226,19 +276,22 @@ export class MobileController {
   private stopSignal(): void {
     this.session++; this.starting = this.started = false; this.signalGeneration = -1;
     this.send({ op: 'stop' }); this.state.signal = -1; this.state.identity = ''; this.state.signalText = tr("未连接");
-    this.presence.connect(false, this.now()); this.inbox.connect(false); this.platform.cancelRequests();
-    this.localVersionRequest = this.remoteVersionRequest = 0; this.checkingLocal = false;
+    this.presence.connect(false, this.now()); this.inbox.connect(false);
   }
   reconnect(): void { if (!this.state.consent) { this.state.modal = 'consent'; return; } this.stopSignal(); this.ensureSignal(); }
-  saveSettings(server: string, port: string): void {
-    server = server.trim(); const number = Number(port);
-    if (!server || server.length > 253 || /[\s/@?#]/.test(server) || !Number.isInteger(number) || number < 1 || number > 65535) {
-      this.toast(tr("请输入有效的服务器地址和端口")); return;
+  saveSettings(endpoint: string): boolean {
+    const address = parseServerAddress(endpoint.trim());
+    if (!address) { this.toast(tr("请输入有效的服务器地址和端口")); return false; }
+    const changed = address.host !== this.state.server || address.port !== this.state.port;
+    this.store.put('serverEndpoint', address.host ? `${address.host}:${address.port}` : '');
+    this.state.server = address.host;
+    this.state.port = address.port;
+    if (changed) {
+      this.state.recentFilter = undefined;
+      this.end(''); this.stopSignal(); this.inbox.reset(); this.history(); this.ensureSignal();
+      this.navigate('settings');
     }
-    const changed = server !== this.state.server || port !== this.state.port;
-    this.store.put('server', server); this.store.put('port', port); this.state.server = server; this.state.port = port;
-    if (changed) { this.state.recentFilter = undefined; this.end(''); this.stopSignal(); this.inbox.reset(); this.history(); this.ensureSignal(); }
-    this.navigate('settings');
+    return true;
   }
   navigate(page: string): void { this.uiEpoch++; this.state.page = page; this.state.modal = ''; }
   async pairingInfo(copy: boolean): Promise<void> {
@@ -282,6 +335,7 @@ export class MobileController {
       id = endpoint; this.state.remote = endpoint;
     }
     if (!this.state.consent) { this.state.modal = 'consent'; return; }
+    if (!this.state.server && !id.includes(':')) { this.toast(tr("请先配置服务器")); return; }
     const epoch = ++this.uiEpoch, scope = this.scope();
     this.passwordLookupEpoch = epoch;
     this.state.password = ''; this.state.notice = '';
@@ -304,14 +358,18 @@ export class MobileController {
     this.joinSent = false; this.connection++; this.connectingId = this.state.remote; this.pendingPassword = password;
     this.resolutionScope = this.scope();
     this.state.connecting = true; this.state.ready = false; this.state.modal = 'connecting'; this.state.notice = '';
+    this.confirmedBitrateKbps = this.state.bitrateKbps = 0;
     this.state.muted = false; this.state.platform = ''; this.state.hostName = ''; this.state.receivedPath = this.state.receivedName = this.state.transfer = '';
     this.state.remoteClipboard = ''; this.state.displays = []; this.state.width = 16; this.state.height = 9; this.state.hasFrame = false;
-    this.state.selectedDisplay = 0; this.state.viewportReset++; this.remoteVersion = ''; this.receivedHostInfo = false;
-    this.serviceAvailable = this.checkedRemote = this.sendingFile = false;
+    this.state.selectedDisplay = 0; this.state.viewportReset++;
+    this.serviceAvailable = this.sendingFile = false;
+    this.wallpaperSupported = this.wallpaperRequested = this.wallpaperReceived = false;
     this.previewEligible = this.state.previews; this.historySaved = false; this.previewSaved = this.previewPending = false; this.previewAttempts = 0;
     this.network = new NetworkStatistics(); let edge = 1920;
     try { const screen = display.getDefaultDisplaySync(); edge = Math.max(screen.width, screen.height); } catch {}
-    this.video = new VideoSettings(this.state.videoPreference, edge); this.syncVideo();
+    this.video = new VideoSettings(this.state.videoPreference, edge);
+    try { this.video.restore(JSON.parse(this.store.text(this.videoPreferenceKey(), "null")) as VideoValues); } catch {}
+    this.syncVideo();
     this.resetResolutions();
     this.privacyScreen = new RemotePrivacyScreen(); this.syncPrivacy();
     this.store.put('lastRemote', this.state.remote); this.state.password = '';
@@ -327,13 +385,14 @@ export class MobileController {
   end(reason: string): void {
     this.release(); this.send({ op: 'disconnect' }); this.platform.disconnect();
     this.resetResolutions();
+    this.finishBitrate();
     this.connection++; this.uiEpoch++; this.pendingPassword = ''; this.joinSent = false; this.sendingFile = false;
     this.privacyScreen = new RemotePrivacyScreen(); this.syncPrivacy();
     this.state.connecting = this.state.ready = false; this.state.page = 'home'; this.state.modal = ''; this.state.password = '';
-    this.state.receivedPath = this.state.receivedName = this.state.remoteClipboard = this.state.clipboardText = ''; this.remoteVersionRequest = 0;
+    this.state.touchMode = false;
+    this.state.receivedPath = this.state.receivedName = this.state.remoteClipboard = this.state.clipboardText = '';
     if (this.settingsTimeout >= 0) clearTimeout(this.settingsTimeout); this.settingsTimeout = -1;
     this.history(); if (reason) { this.state.notice = reason; this.state.modal = 'notice'; }
-    if (this.foreground && this.state.consent) this.checkLocal();
   }
   release(): void { this.releaseInput(); this.send({ op: 'release' }); }
   pointer(x: number, y: number, flag: number, scroll: number): void { if (this.state.modal === 'privacyUnlock') return; this.send({ op: 'pointer', x: x, y: y, flag: flag, scroll: scroll }); }
@@ -349,6 +408,36 @@ export class MobileController {
     for (const c of text) { const code = asciiKey(c); this.chord(code & 255, code & 256 ? [16] : []); }
   }
   setRelative(value: boolean): void { this.release(); this.state.relative = value; this.store.put('relative', value); }
+  setBitrate(kbps: number): void {
+    if (!this.state.ready || this.state.bitratePending) return;
+    const value = Math.max(0, Math.min(500000, Math.round(kbps)));
+    if (value === this.confirmedBitrateKbps) return;
+    this.state.bitrateKbps = value;
+    this.state.bitratePending = true;
+    this.bitrateTimeout = setTimeout(() => {
+      this.finishBitrate();
+      this.toast(tr("码率设置发送失败"));
+    }, 4000);
+    this.send({ op: 'videoBitrate', kbps: value });
+  }
+  private finishBitrate(): void {
+    if (this.bitrateTimeout >= 0) clearTimeout(this.bitrateTimeout);
+    this.bitrateTimeout = -1;
+    this.state.bitrateKbps = this.confirmedBitrateKbps;
+    this.state.bitratePending = false;
+  }
+  setTouchMode(value: boolean): void {
+    if (value && !this.state.supportsTouch) return;
+    if (this.state.touchMode === value) return;
+    this.release(); this.state.touchMode = value;
+    // Remember the controller's chosen input mode across sessions and devices.
+    this.store.put('touchMode', value);
+  }
+  touch(seq: number, phase: number, ids: number[], xs: number[], ys: number[], ps: number[]): void {
+    if (!this.state.ready || !this.state.touchMode || !this.state.supportsTouch) return;
+    if (phase < 1 || phase > 4) return;
+    this.send({ op: 'touch', connection: this.connection, seq: seq, phase: phase, ids: ids, xs: xs, ys: ys, ps: ps });
+  }
   mute(): void { this.state.muted = !this.state.muted; this.platform.setMuted(this.state.muted); this.send({ op: 'mute', muted: this.state.muted }); }
   selectDisplay(index: number): void {
     if (index < 0 || index >= this.state.displays.length) return;
@@ -358,7 +447,18 @@ export class MobileController {
   updateVideo(field: number, value: number): void {
     const old = this.video.selection;
     const next: VideoValues = { quality: field === 0 ? value : old.quality, frameRate: field === 1 ? value : old.frameRate, preference: field === 2 ? value : old.preference };
-    const id = this.video.begin(next); if (id < 0) return;
+    this.sendVideoSettings(next, 1 << field);
+  }
+  private videoPreferenceKey(): string { return `video:${JSON.stringify([this.resolutionScope, this.connectingId])}`; }
+  private restoreVideoSettings(): void {
+    if (this.state.ready && this.video.supported && this.video.requestId === 0)
+      this.sendVideoSettings(this.video.initialRequest(), 0);
+  }
+  private sendVideoSettings(next: VideoValues, fields: number): void {
+    if (!this.state.ready || !this.state.consent) return;
+
+    const id = this.video.begin(next, fields);
+    if (id < 0) { this.toast(tr("被控端不支持该帧率")); return; }
     this.send({ op: 'videoSettings', quality: next.quality, frameRate: next.frameRate, preference: next.preference, request: id });
     if (this.settingsTimeout >= 0) clearTimeout(this.settingsTimeout);
     this.settingsTimeout = setTimeout(() => { this.video.expire(id); this.syncVideo(); }, 5000); this.syncVideo();
@@ -400,6 +500,17 @@ export class MobileController {
     this.store.put('previews', value); this.state.previews = value;
     if (!value) { this.send({ op: 'cancelPreview' }); this.previewEligible = false; this.store.clearPreviews(); this.history(); }
     this.state.modal = '';
+  }
+  setDeviceWallpaper(value: boolean): void {
+    this.store.put('showDeviceWallpaper', value);
+    this.state.showDeviceWallpaper = value;
+    if (value) {
+      this.requestWallpaper();
+    } else {
+      this.wallpaperRequested = this.wallpaperReceived = false;
+      this.store.clearWallpapers();
+    }
+    this.history();
   }
   clearPreviews(): void { this.send({ op: 'cancelPreview' }); this.previewEligible = false; this.store.clearPreviews(); this.history(); this.toast(tr("已清除预览")); }
   async pasteLocalClipboard(): Promise<void> {
@@ -444,25 +555,6 @@ export class MobileController {
   surface(id: string, controller?: XComponentController): void {
     this.send({ op: 'surface', id: id }); if (controller) this.platform.surface(controller, this.state.width, this.state.height);
   }
-  async checkLocal(manual: boolean = false): Promise<void> {
-    if (!this.state.consent || !this.foreground || this.checkingLocal) return;
-    this.checkingLocal = true; const request = ++this.versionRequest; this.localVersionRequest = request;
-    const epoch = this.uiEpoch; if (manual) this.state.updateStatus = tr("正在检查…");
-    const body = await this.platform.version();
-    if (request !== this.localVersionRequest || epoch !== this.uiEpoch || !this.foreground || !this.state.consent) return;
-    this.checkingLocal = false;
-    if (body) this.send({ op: 'version', body: body, local: true, version: this.state.version, request: request });
-    else if (manual) this.state.updateStatus = tr("检查失败，请稍后重试");
-  }
-  private async checkRemote(version: string): Promise<void> {
-    if (this.checkedRemote || !this.foreground || !this.state.consent || !this.state.ready) return;
-    this.checkedRemote = true;
-    if (!version || !/^\d+\.\d+\.\d+/.test(version)) { this.state.notice = tr("被控端版本过低，请升级到最新版本。"); this.state.modal = 'upgrade'; return; }
-    const request = ++this.versionRequest, connection = this.connection; this.remoteVersionRequest = request;
-    const body = await this.platform.version();
-    if (body && request === this.remoteVersionRequest && connection === this.connection && this.foreground && this.state.consent)
-      this.send({ op: 'version', body: body, version: version, request: request });
-  }
   document(name: string, title: string, back: string = 'about'): void {
     try {
       this.state.documentText = name === 'PRIVACY.md' ? this.privacy : util.TextDecoder.create('utf-8').decodeWithStream(this.context.resourceManager.getRawFileContentSync(name));
@@ -499,6 +591,7 @@ export class MobileController {
     this.state.privacyActive = this.privacyScreen.active(); this.state.privacyCanToggle = this.privacyScreen.canToggle(now);
   }
   private syncVideo(): void {
+    this.state.videoRates = this.video.rates;
     this.state.videoQuality = this.video.selection.quality; this.state.videoRate = this.video.selection.frameRate;
     this.state.videoSelectedPreference = this.video.selection.preference; this.state.videoSupported = this.video.supported;
     this.state.videoFeedback = this.video.feedback();
@@ -506,13 +599,19 @@ export class MobileController {
   private poll(): void {
     try { const events = JSON.parse(bridge.mobilePoll()) as NativeEvent[]; events.forEach((event: NativeEvent) => this.event(event)); }
     catch { this.state.signalText = tr("原生通信库不可用，请重新构建并安装"); }
+    // The diagnostics sheet recomputes from this clock, so it must advance on
+    // every poll (20 Hz). Ticking it only once a second made long stretches of
+    // the panel look frozen even while reports kept arriving.
+    if (this.state.ready) this.state.networkTime = this.now();
     if (++this.seconds % 20 === 0) {
       if (this.state.ready) this.syncPrivacy();
-      this.state.networkTime = this.now(); this.presence.tick(this.state.networkTime); this.history();
+      // Presence also refreshes on the home screen, where the session network clock stops.
+      this.presence.tick(this.now());
+      this.history();
     }
   }
   private event(e: NativeEvent): void {
-    if (e.type !== 'version' && (e.session !== this.session || (e.connection !== undefined && e.connection !== this.connection))) {
+    if (e.session !== this.session || (e.connection !== undefined && e.connection !== this.connection)) {
       if (e.type === 'preview' && e.path) this.store.discardRaw(e.path); return;
     }
     if (e.type === 'identity' && e.identity) {
@@ -542,6 +641,8 @@ export class MobileController {
     } else if (e.type === 'ended') this.end(e.reason ?? '');
     else if (e.type === 'data' && e.message) this.data(e.message as ControlData);
     else if (e.type === 'frame') {
+      if (Number.isFinite(e.netLatency) && (e.netLatency ?? -1) >= 0) this.state.netMs = e.netLatency as number;
+      if (Number.isFinite(e.decodeLatency) && (e.decodeLatency ?? -1) >= 0) this.state.decodeMs = e.decodeLatency as number;
       this.state.hasFrame = true;
       this.state.width = e.width ?? 16; this.state.height = e.height ?? 9;
       this.network.frame(e.frame ?? 0, e.latency ?? -1, this.state.width, this.state.height, this.now(), e.latencyCount ?? -1);
@@ -560,18 +661,30 @@ export class MobileController {
     } else if (e.type === 'privacyFailed') { this.privacyScreen.failed(Number(e.request)); this.syncPrivacy(); }
     else if (e.type === 'resolutionFailed') { this.resolutions.expire(Number(e.request)); this.syncResolutions(); }
     else if (e.type === 'settingsFailed') { this.video.expire(Number(e.request)); this.syncVideo(); }
-    else if (e.type === 'preview') {
+    else if (e.type === 'bitrate' && this.state.bitratePending && e.kbps === this.state.bitrateKbps) {
+      if (e.accepted === true) this.confirmedBitrateKbps = this.state.bitrateKbps;
+      this.finishBitrate();
+      if (e.accepted !== true) this.toast(tr("码率设置被被控端拒绝"));
+      else if (e.kbps) this.toast(tr("码率上限已设为 {0} Mbps", [String(Math.round(e.kbps / 1000))]));
+      else this.toast(tr("码率上限已恢复自动"));
+    } else if (e.type === 'bitrateFailed' && this.state.bitratePending) {
+      this.finishBitrate();
+      this.toast(tr("码率设置发送失败"));
+    }
+    else if (e.type === 'wallpaperFailed') this.wallpaperRequested = false;
+    else if (e.type === 'wallpaper' && e.text) {
+      if (this.state.ready && this.store.wallpapersEnabled() && this.wallpaperRequested && !this.wallpaperReceived) {
+        this.wallpaperReceived = true;
+        const connection = this.connection;
+        this.store.saveWallpaper(this.scope(), this.connectingId, e.text).then(() => {
+          if (connection === this.connection) this.history();
+        }).catch(() => { /* The screenshot remains available if the image cannot be saved. */ });
+      }
+    } else if (e.type === 'preview') {
       this.previewPending = false;
       if (e.ok && e.path && this.previewEligible && this.state.previews) {
         this.previewSaved = true; this.store.savePreview(this.scope(), this.connectingId, e.path).then(() => this.history()).catch(() => this.previewSaved = false);
       } else if (e.path) this.store.discardRaw(e.path);
-    } else if (e.type === 'version') {
-      if (e.request === this.localVersionRequest && this.foreground && this.state.consent) {
-        if (e.ok) { this.state.update = e.latest ?? ''; this.state.updateStatus = this.state.update ? tr("发现新版本 {0}", [String(this.state.update)]) : tr("已是最新版本"); }
-        else this.state.updateStatus = tr("暂无鸿蒙版本信息，请稍后重试");
-      } else if (e.request === this.remoteVersionRequest && e.ok && e.latest && this.foreground && this.state.ready) {
-        this.state.notice = tr("被控端版本过低，请升级到最新版本。"); this.state.modal = 'upgrade';
-      }
     } else if (e.type === 'error') {
       this.state.signalText = e.text ?? tr("连接失败"); if (this.state.connecting) { this.end(e.text ?? tr("连接失败")); this.stopSignal(); }
       else if (!this.state.ready) { const text = e.text ?? tr("操作失败"); this.stopSignal(); this.state.signalText = text; } else this.toast(e.text ?? tr("操作失败"));
@@ -591,13 +704,19 @@ export class MobileController {
       if (connection === this.connection && scope === this.scope()) {
         this.historySaved = true;
         if (this.state.hostName) this.store.metadata(scope, device.id, this.state.hostName, this.state.platform);
+        this.requestWallpaper();
         this.history();
       }
     }).catch(() => this.toast(tr("密码保存失败，本次连接仍可使用")));
     this.platform.connected(this.state.autoLandscape);
     this.syncResolutions();
-    if (this.video.supported && this.video.requestId === 0) this.updateVideo(0, this.video.selection.quality);
-    if (this.receivedHostInfo) this.checkRemote(this.remoteVersion);
+    this.restoreVideoSettings();
+  }
+  private requestWallpaper(): void {
+    if (!this.state.ready || !this.historySaved || !this.store.wallpapersEnabled() ||
+        !this.wallpaperSupported || this.wallpaperRequested) return;
+    this.wallpaperRequested = true;
+    this.send({ op: 'requestWallpaper', connection: this.connection });
   }
   private data(message: ControlData): void {
     if (message.type === 14 && message.video_codec) { this.network.remoteEncoder = message.video_codec.encoder; return; }
@@ -609,7 +728,8 @@ export class MobileController {
     }
     if (message.type === 12 && message.video_settings) {
       const v = message.video_settings;
-      this.video.receive({ quality: v.quality, frameRate: v.frame_rate, preference: v.preference }, v.request_id, v.accepted === true);
+      const confirmed = this.video.receive({ quality: v.quality, frameRate: v.frame_rate, preference: v.preference }, v.request_id, v.accepted === true);
+      if (confirmed) this.store.put(this.videoPreferenceKey(), JSON.stringify(confirmed));
       if (!this.video.pending && this.settingsTimeout >= 0) clearTimeout(this.settingsTimeout); this.syncVideo(); return;
     }
     if (message.type === 16 && message.display_resolution && message.display_resolutions) {
@@ -620,12 +740,16 @@ export class MobileController {
     }
     if (message.host_info) {
       const info = message.host_info; this.state.platform = info.platform; this.state.hostName = info.host_name;
+      this.wallpaperSupported = info.supports_device_wallpaper === true;
+      this.state.supportsTouch = info.supports_touch === true;
+      if (!this.state.supportsTouch) this.state.touchMode = false;
+      else if (!this.state.touchMode && this.store.flag('touchMode', false)) this.state.touchMode = true;
+      this.requestWallpaper();
       this.state.displays = Array.isArray(info.displays) ? info.displays.slice(0, 8) : [];
       this.resolutions.host(info.display_resolutions === undefined ? [] : info.display_resolutions); this.syncResolutions();
       this.store.metadata(this.scope(), this.connectingId, info.host_name, info.platform);
-      const supported = this.video.supported; this.video.support(info.supports_video_settings === true); this.syncVideo();
-      if (this.state.ready && this.video.supported && !supported) this.updateVideo(0, this.video.selection.quality);
-      this.receivedHostInfo = true; this.remoteVersion = info.app_version; this.checkRemote(info.app_version);
+      this.video.support(info.supports_video_settings === true, info.video_frame_rates); this.syncVideo();
+      this.restoreVideoSettings();
     }
   }
 }

@@ -90,6 +90,21 @@ class SessionManager {
   bool password_pending() const { return reset_job_.valid(); }
   void ResetPassword();
   void SetPassword(std::string password);
+  // Existing password methods manage the temporary LAN credential. Enrollment
+  // updates the security verifier asynchronously without changing the mode.
+  void SetSecurityPassword(std::string password);
+  bool security_password_pending() const { return security_job_.valid(); }
+  bool has_security_password() const {
+    return identity_.has_security_password();
+  }
+  InboundPasswordMode inbound_password_mode() const {
+    return identity_.inbound_password_mode();
+  }
+  bool SetInboundPasswordMode(InboundPasswordMode mode);
+  // Runtime ingress gate. Apply persisted application policy before the first
+  // Tick; outgoing connections never use this gate.
+  void SetIngressAllowed(bool allowed);
+  bool ingress_allowed() const { return ingress_allowed_; }
   bool listening() const { return !listeners_.empty(); }
   struct ListenerIssue {
     std::string address;
@@ -116,6 +131,8 @@ class SessionManager {
   void Dispose(const SessionPtr& session);
   void Fail(const SessionPtr& session, const std::string& error,
             int retry_after = 0);
+  bool InboundCredentialsReady() const;
+  void InvalidatePendingInboundAuth();
   void RefreshListeners();
   void ReplaceListener(const std::string& address, unsigned port, bool save,
                        bool allow_fallback = false);
@@ -149,9 +166,10 @@ class SessionManager {
   std::map<std::string, Listener> listeners_;
   std::map<std::string, ListenerIssue> listener_errors_, listener_warnings_;
   uint64_t epoch_ = 1;
-  bool stopping_ = false, network_drained_ = false;
+  bool ingress_allowed_ = true, stopping_ = false, network_drained_ = false;
   std::chrono::steady_clock::time_point interface_check_{};
   std::future<std::pair<std::string, nlohmann::json>> reset_job_;
+  std::future<nlohmann::json> security_job_;
   std::string new_password_, access_password_;
 };
 }  // namespace crossdesk::lan

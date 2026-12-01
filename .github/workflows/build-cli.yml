@@ -124,7 +124,38 @@ jobs:
           key: ${{ steps.dependency-key.outputs.key }}
           restore-keys: ${{ steps.dependency-key.outputs.prefix }}
       - name: Configure native dependencies
+        if: runner.os != 'Windows'
         run: xmake f -y --import="${{ runner.temp }}/crossdesk-cli-config.lua"
+      - name: Configure native dependencies on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          XMAKE_COLORTERM: nocolor
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $configPath = Join-Path $env:RUNNER_TEMP 'crossdesk-cli-config.lua'
+          $configureLog = Join-Path $env:RUNNER_TEMP 'crossdesk-cli-configure.log'
+          $configureArgs = @('f', '-y', "--import=$configPath")
+          $failedMirrorDownload = '=> download https://github\.com/xmake-mirror/build-artifacts/releases/download/.*\s+\.\. failed'
+
+          for ($attempt = 1; $attempt -le 2; $attempt++) {
+            & xmake @configureArgs 2>&1 | Tee-Object -FilePath $configureLog
+            $configureExit = $LASTEXITCODE
+            if ($configureExit -eq 0) { exit 0 }
+            if (-not (Select-String -LiteralPath $configureLog -Pattern $failedMirrorDownload -Quiet)) {
+              exit $configureExit
+            }
+            if ($attempt -eq 1) {
+              Write-Warning 'An Xmake precompiled package download failed. Retrying in 10 seconds.'
+              Start-Sleep -Seconds 10
+            }
+          }
+
+          # The package recipes verify source hashes. Preserve the CLI's
+          # library compatibility policy when overriding the imported policies.
+          Write-Warning 'The Xmake artifact mirror failed again. Trying the package source recipes.'
+          & xmake @configureArgs -v '--policies=package.librarydeps.strict_compatibility,package.precompiled:n'
+          exit $LASTEXITCODE
       # xmake f installs required packages. Save before compiling or packaging the CLI,
       # so failures in those later steps do not discard successfully installed dependencies.
       - name: Save native dependencies

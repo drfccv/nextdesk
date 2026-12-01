@@ -79,6 +79,8 @@ struct SourceMetadata: Decodable {
 struct ThirdPartyLicensesView: View {
     @ObservedObject var session: RemoteSessionModel
     @EnvironmentObject private var appUpdates: AppUpdateChecker
+    private let projectRepository = URL(string: "https://github.com/drfccv/nextdesk")!
+    private let upstreamRepository = URL(string: "https://github.com/kunkundi/crossdesk")!
     var body: some View {
         List {
             Section {
@@ -86,6 +88,9 @@ struct ThirdPartyLicensesView: View {
             }
             Section {
                 LabeledContent(NSLocalizedString("版本", comment: ""), value: appUpdates.currentVersion)
+                Link(destination: projectRepository) {
+                    LabeledContent(NSLocalizedString("本项目地址", comment: ""), value: "GitHub")
+                }
                 if appUpdates.updateAvailable, let appStoreURL = appUpdates.appStoreURL {
                     Link(destination: appStoreURL) {
                         HStack {
@@ -124,11 +129,14 @@ struct ThirdPartyLicensesView: View {
             case .success(let catalog):
                 if let application = catalog.components.first(where: { $0.id == "crossdesk" }) {
                     Section {
-                        NavigationLink(NSLocalizedString("软件许可", comment: "")) {
-                            ComponentLicenseView(component: application)
-                        }
+                        documentLink(in: application, filename: "LICENSE", title: "软件许可", detail: "GPL-3.0-only")
+                        documentLink(in: application, filename: "apps/ios/licenses/OPEN_SOURCE_NOTICE.txt",
+                                     title: "开源软件权利说明")
                         NavigationLink(NSLocalizedString("开源组件", comment: "")) {
                             OpenSourceComponentsView(catalog: catalog)
+                        }
+                        Link(destination: upstreamRepository) {
+                            LabeledContent("CrossDesk", value: "GitHub")
                         }
                         NavigationLink(NSLocalizedString("源码与构建说明", comment: "")) {
                             SourceCodeView(application: application)
@@ -156,6 +164,22 @@ struct ThirdPartyLicensesView: View {
         .navigationBarTitleDisplayMode(.inline)
         .onValueChange(of: session.hasNetworkConsent) { allowed in
             if allowed { appUpdates.checkIfNeeded() }
+        }
+    }
+
+    @ViewBuilder
+    private func documentLink(in component: LicensedComponent, filename: String, title: String, detail: String? = nil) -> some View {
+        if let document = component.documents.first(where: { $0.title == filename }) {
+            let label = NSLocalizedString(title, comment: "")
+            NavigationLink {
+                LicenseTextView(text: document.text)
+                    .readableContentWidth()
+                    .navigationTitle(label)
+                    .navigationBarTitleDisplayMode(.inline)
+            } label: {
+                if let detail { LabeledContent(label, value: detail) }
+                else { Text(label) }
+            }
         }
     }
 }
@@ -187,7 +211,7 @@ private struct OpenSourceComponentsView: View {
                 }
             }
             Section {
-                ForEach(catalog.components.filter { $0.id != "crossdesk" && $0.id != "openfec" }) { component in
+                ForEach(catalog.components.filter { $0.id != "openfec" }) { component in
                     NavigationLink {
                         ComponentLicenseView(component: component)
                     } label: {

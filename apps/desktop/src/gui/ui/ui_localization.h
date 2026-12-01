@@ -140,6 +140,9 @@ inline int ApplyMainWindowStrings(
   auto& about = window->global<ui::AboutStrings>();
   about.set_title(Text(localization::Literal("关于 CrossDesk", language)));
   about.set_fork_summary(Text(localization::Literal("NextDesk 基于 CrossDesk 二次开发，遵循 GPL-3.0-only，在适用法律允许的范围内不提供担保。", language)));
+  about.set_project_repository(Text(localization::Literal("本项目地址", language)));
+  about.set_rights_notice(Text(localization::Literal("开源软件权利说明", language)));
+  about.set_offline_notices(Text(localization::Literal("许可与版权声明可离线查阅。", language)));
   about.set_local_build(Text(localization::Literal("本地构建包含未发布的修改，所列提交仅为基础版本。", language)));
   strings.set_sponsorship_title(Text(localization::sponsorship_title[language]));
   strings.set_sponsor_via_afdian(Text(localization::sponsor_via_afdian[language]));

@@ -44,7 +44,8 @@ rule("crossdesk.about_resources")
             id = "crossdesk", name = "NextDesk", version = config.get("CROSSDESK_VERSION") or "0.0.0",
             license = "GPL-3.0-only", sourceURL = source,
             documents = {{title = "NextDesk — Modification and License Notice", text = read("NEXTDESK-NOTICE.txt")},
-                         {title = "GNU GPL v3", text = read("LICENSE")}}
+                         {title = "GNU GPL v3", text = read("LICENSE")},
+                         {title = "Open-source software rights", text = read("apps/desktop/resources/OPEN_SOURCE_NOTICE.txt")}}
         }, {
             id = "minirtc", name = "MiniRTC", version = mini_revision:sub(1, 12),
             license = "LGPL-3.0-only", sourceURL = mini_source,

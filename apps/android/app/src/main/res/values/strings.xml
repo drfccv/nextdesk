@@ -296,6 +296,7 @@
     <string name="text_554e957e8e3c00af" formatted="false">"The privacy policy cannot be read temporarily. Please refuse to connect to the Internet and reinstall the application."</string>
     <string name="text_7db2e189ecb01065" formatted="false">"Mute"</string>
     <string name="text_296c632ec857a0ba" formatted="false">"Audio"</string>
+    <string name="text_acbbcde7cc12b97f" formatted="false">"Project repository"</string>
     <string name="text_0cadb49096a382e0" formatted="false">"Project website"</string>
     <string name="text_3beca60bd0c654f7" formatted="false">"Previews may contain personal or work information from the remote computer. After turning it on, each connection will automatically save a picture on the machine and display it in recent connections. You can close and clear at any time."</string>
     <string name="text_b1c27820fec23edb" formatted="false">"High"</string>

@@ -9,10 +9,13 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 import java.util.List;
+import java.util.Objects;
 import static cn.crossdesk.mobile.MobileUi.*;
 
 /** Mirrors the iOS About / component / source / document navigation. */
 final class AboutPages {
+    private static final String PROJECT_REPOSITORY = "https://github.com/drfccv/nextdesk";
+    private static final String UPSTREAM_REPOSITORY = "https://github.com/kunkundi/crossdesk";
     private final MainActivity activity;
     private final MobileUi ui;
     private final Runnable settings;
@@ -29,16 +32,30 @@ final class AboutPages {
         LinearLayout content=activity.formPage("about",L10n.tr("关于 CrossDesk"),settings);
         activity.footer(content,L10n.tr("NextDesk 基于 CrossDesk 二次开发，遵循 GPL-3.0-only，在适用法律允许的范围内不提供担保。"));
         LinearLayout version=activity.section(content,"");value(version,L10n.tr("版本"),applicationVersion());
+        ui.divider(version);
+        activity.link(version, L10n.tr("本项目地址"), "GitHub", () -> open(PROJECT_REPOSITORY));
         updateRow=ui.row();updateRow.setPadding(ui.dp(16),0,ui.dp(16),0);updateRow.addView(activity.updateDot(),ui.size(8,8));
         updateLink=ui.action("",BLUE,()->open("https://crossdesk.cn"));updateLink.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);updateLink.setPadding(ui.dp(8),ui.dp(12),0,ui.dp(12));updateRow.addView(updateLink,new LinearLayout.LayoutParams(0,-2,1));version.addView(updateRow);
         updateStatus=ui.text("",13,false);updateStatus.setPadding(ui.dp(16),ui.dp(8),ui.dp(16),ui.dp(8));version.addView(updateStatus);
         checkButton=ui.action(L10n.tr("检查更新"),BLUE,activity::checkAppUpdates);version.addView(checkButton);renderUpdates();ui.gap(content,28);
         if(catalog==null){unavailable(content);return;}
         LinearLayout links=activity.section(content,"");
-        activity.link(links,L10n.tr("软件许可"),"",()->component(catalog.find("crossdesk"),this::show));ui.divider(links);
+        applicationDocumentLink(links, "软件许可", "GPL-3.0-only", "LICENSE");
+        applicationDocumentLink(links, "开源软件权利说明", "", "apps/android/licenses/OPEN_SOURCE_NOTICE.txt");
         activity.link(links,L10n.tr("开源组件"),"",this::components);ui.divider(links);
+        activity.link(links, "CrossDesk", "GitHub", () -> open(UPSTREAM_REPOSITORY));ui.divider(links);
         activity.link(links,L10n.tr("源码与构建说明"),"",this::source);
         activity.footer(content,L10n.tr("许可与版权声明可离线查阅。"));
+    }
+    private void applicationDocumentLink(LinearLayout section, String key, String detail, String filename) {
+        LicenseCatalog.Component application = Objects.requireNonNull(catalog.find("crossdesk"));
+        for (LicenseCatalog.Document entry : application.documents) {
+            if (!entry.title.equals(filename)) continue;
+            String title = L10n.tr(key);
+            activity.link(section, title, detail, () -> document(title, entry, this::show));
+            ui.divider(section);
+            return;
+        }
     }
     private String applicationVersion(){
         return activity.applicationVersion();
@@ -66,7 +83,7 @@ final class AboutPages {
         activity.link(notice,L10n.tr("OpenFEC 许可与源码"),"",()->component(catalog.find("openfec"),this::components));ui.gap(content,28);
         LinearLayout list=activity.section(content,"");boolean first=true;
         for(LicenseCatalog.Component item:catalog.components){
-            if(item.id.equals("crossdesk")||item.id.equals("openfec"))continue;
+            if(item.id.equals("openfec"))continue;
             if(!first)ui.divider(list);first=false;
             LinearLayout row=ui.row();row.setPadding(ui.dp(16),ui.dp(12),ui.dp(12),ui.dp(12));
             LinearLayout labels=ui.column();labels.addView(ui.text(item.name,16,false));ui.gap(labels,4);

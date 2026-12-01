@@ -10,7 +10,9 @@ import sys
 from urllib.parse import quote
 
 REPO = Path(__file__).resolve().parents[3]
-MINIRTC_URL = "https://github.com/kunkundi/minirtc"
+MINIRTC_UPSTREAM_URL = "https://github.com/kunkundi/minirtc"
+# The public MiniRTC branch in the NextDesk repository contains this fork's build revisions.
+MINIRTC_FORK_URL = "https://github.com/drfccv/nextdesk"
 
 
 def git(*args, root=REPO):
@@ -19,12 +21,12 @@ def git(*args, root=REPO):
 
 def component_sources(lock, mini_revision):
     """Resolve MiniRTC source and recipe links without rewriting reviewed notices."""
-    mini_url = f"https://github.com/drfccv/nextdesk/tree/{mini_revision}"
+    mini_url = f"{MINIRTC_FORK_URL}/tree/{mini_revision}"
     sources = {}
     for component in lock["components"]:
         source = component["source"]
         entry = {}
-        if source["kind"] == "repository" and source["url"] == MINIRTC_URL:
+        if source["kind"] == "repository" and source["url"] == MINIRTC_UPSTREAM_URL:
             entry.update(version=mini_revision, sourceURL=mini_url)
         recipe = component.get("recipe_path", "")
         if recipe.startswith("deps/submodules/minirtc/"):
@@ -63,7 +65,7 @@ def source_metadata(require_release=False, tag=None):
         "buildInstructionsURL": f"{repository}/blob/{ref}/apps/ios/README.md" if repository else None,
         "privacyPolicyURL": f"{repository}/blob/{ref}/PRIVACY.md" if repository else None,
         "miniRTCRevision": mini_revision,
-        "miniRTCSourceURL": f"{MINIRTC_URL}/tree/{mini_revision}",
+        "miniRTCSourceURL": f"{MINIRTC_FORK_URL}/tree/{mini_revision}",
         "componentSources": component_sources(lock, mini_revision),
         "toolchain": lock["toolchain"],
     }

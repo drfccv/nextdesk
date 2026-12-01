@@ -302,6 +302,7 @@ final class LocalizationKeys {
         IDS.put("隐私政策暂时无法读取，请拒绝联网并重新安装应用。", R.string.text_554e957e8e3c00af);
         IDS.put("静音", R.string.text_7db2e189ecb01065);
         IDS.put("音频", R.string.text_296c632ec857a0ba);
+        IDS.put("本项目地址", R.string.text_acbbcde7cc12b97f);
         IDS.put("项目主页", R.string.text_0cadb49096a382e0);
         IDS.put("预览可能包含远程电脑上的个人或工作信息。开启后，每次连接会自动将一张画面保存在本机并显示在最近连接中。你可以随时关闭并清除。", R.string.text_3beca60bd0c654f7);
         IDS.put("高", R.string.text_b1c27820fec23edb);

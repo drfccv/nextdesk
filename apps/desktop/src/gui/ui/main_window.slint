@@ -805,6 +805,8 @@ export component MainWindow inherits Window {
     in-out property <AboutPage> about-page: overview;
     private property <length> about-scroll-y: 0px;
     in-out property <int> about-component-index: 0;
+    private property <int> about-document-index: 0;
+    private property <string> about-overview-document-title;
     in property <[AboutComponent]> about-components;
     in property <int> about-openfec-index: -1;
     in property <string> about-revision;
@@ -821,9 +823,18 @@ export component MainWindow inherits Window {
     in property <bool> feedback-succeeded: false;
     in property <string> feedback-saved-path;
     function about-back() {
-        if root.about-page == AboutPage.document { root.about-page = AboutPage.component; }
-        else if root.about-page == AboutPage.component && root.about-component-index != 0 { root.about-page = AboutPage.components; }
+        if root.about-page == AboutPage.document {
+            root.about-page = root.about-overview-document-title != "" ? AboutPage.overview : AboutPage.component;
+            root.about-overview-document-title = "";
+        }
+        else if root.about-page == AboutPage.component { root.about-page = AboutPage.components; }
         else { root.about-page = AboutPage.overview; }
+    }
+    function open-about-document(index: int, title: string) {
+        root.about-component-index = 0;
+        root.about-document-index = index;
+        root.about-overview-document-title = title;
+        root.about-page = AboutPage.document;
     }
     in property <bool> release-welcome-pending: false;
     in-out property <bool> release-welcome-open: false;
@@ -1029,6 +1040,7 @@ export component MainWindow inherits Window {
         else {
             root.about-page = AboutPage.overview;
             root.about-component-index = 0;
+            root.about-overview-document-title = "";
             root.about-scroll-y = 0px;
         }
     }
@@ -3465,6 +3477,8 @@ export component MainWindow inherits Window {
             height: parent.dialog-height;
             page <=> root.about-page;
             component-index <=> root.about-component-index;
+            document-index <=> root.about-document-index;
+            overview-document-title: root.about-overview-document-title;
             components: root.about-components;
             openfec-index: root.about-openfec-index;
             revision: root.about-revision;
@@ -3576,11 +3590,28 @@ export component MainWindow inherits Window {
                     AboutNavigationGroup {
                         AboutNavigationRow {
                             grouped: true;
-                            title: AboutStrings.software-license;
-                            detail: "GPL-3.0-only";
-                            clicked => { root.about-component-index = 0; root.about-page = AboutPage.component; }
+                            title: AboutStrings.project-repository;
+                            detail: "GitHub";
+                            external: true;
+                            clicked => { root.open-about-link("https://github.com/drfccv/nextdesk"); }
                         }
-                        AboutRowSeparator { }
+                    }
+                    AboutNavigationGroup {
+                        for document[index] in root.about-components[0].documents: VerticalLayout {
+                            padding: 0px; spacing: 0px;
+                            if document.title == "GNU GPL v3": AboutNavigationRow {
+                                grouped: true;
+                                title: AboutStrings.software-license;
+                                detail: "GPL-3.0-only";
+                                clicked => { root.open-about-document(index, AboutStrings.software-license); }
+                            }
+                            if document.title == "Open-source software rights": AboutNavigationRow {
+                                grouped: true;
+                                title: AboutStrings.rights-notice;
+                                clicked => { root.open-about-document(index, AboutStrings.rights-notice); }
+                            }
+                            if document.title == "GNU GPL v3" || document.title == "Open-source software rights": AboutRowSeparator { }
+                        }
                         AboutNavigationRow {
                             grouped: true;
                             title: AboutStrings.components;
@@ -3589,9 +3620,21 @@ export component MainWindow inherits Window {
                         AboutRowSeparator { }
                         AboutNavigationRow {
                             grouped: true;
+                            title: "CrossDesk";
+                            detail: "GitHub";
+                            external: true;
+                            clicked => { root.open-about-link("https://github.com/kunkundi/crossdesk"); }
+                        }
+                        AboutRowSeparator { }
+                        AboutNavigationRow {
+                            grouped: true;
                             title: AboutStrings.source;
                             clicked => { root.about-page = AboutPage.source; }
                         }
+                    }
+                    Text {
+                        text: AboutStrings.offline-notices;
+                        color: WorkbenchStyle.muted; font-size: 12px; wrap: word-wrap;
                     }
                 }
             }

@@ -1,0 +1,9 @@
+NextDesk 开源软件权利说明 / Open-source software rights
+
+您可按照随附的 GNU 通用公共许可证第 3 版（GPL-3.0-only）使用、复制、修改和再分发 NextDesk。MiniRTC 适用随附的 GNU 较宽松通用公共许可证第 3 版（LGPL-3.0-only），您可依其条款修改 MiniRTC，并用修改版重新链接 NextDesk。其他组件适用各自的许可证，详情见「关于 NextDesk → 开源组件」。
+
+「源码与构建说明」提供版本源码和构建信息。NextDesk 基于 CrossDesk 修改，上游项目为 https://github.com/kunkundi/crossdesk。
+
+You may use, copy, modify and redistribute NextDesk under the included GNU General Public License version 3 only (GPL-3.0-only). MiniRTC is licensed under the included GNU Lesser General Public License version 3 only (LGPL-3.0-only), which provides for modifying MiniRTC and relinking NextDesk with the modified library. Other components are governed by their own licenses, available under About NextDesk → Open-source components.
+
+Source code and build instructions provides version-specific source and build information. NextDesk is a modified build of CrossDesk, available upstream at https://github.com/kunkundi/crossdesk.

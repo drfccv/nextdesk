@@ -12143,6 +12143,54 @@
       "fr": "Mode inchangé. Vérifiez que le mot de passe de sécurité est enregistré.",
       "es": "Modo sin cambios. Comprueba que la contraseña de seguridad esté guardada.",
       "pt-BR": "Modo inalterado. Verifique se a senha de segurança foi salva."
+    },
+    "本项目地址": {
+      "zh-Hans": "本项目地址",
+      "en": "Project repository",
+      "ru": "Репозиторий проекта",
+      "zh-Hant": "本專案網址",
+      "ja": "プロジェクトリポジトリ",
+      "ko": "프로젝트 저장소",
+      "de": "Projekt-Repository",
+      "fr": "Dépôt du projet",
+      "es": "Repositorio del proyecto",
+      "pt-BR": "Repositório do projeto"
+    },
+    "稍后配置": {
+      "zh-Hans": "稍后配置",
+      "en": "Set up later",
+      "ru": "Настроить позже",
+      "zh-Hant": "稍後設定",
+      "ja": "後で設定",
+      "ko": "나중에 설정",
+      "de": "Später einrichten",
+      "fr": "Configurer plus tard",
+      "es": "Configurar más tarde",
+      "pt-BR": "Configurar mais tarde"
+    },
+    "去配置": {
+      "zh-Hans": "去配置",
+      "en": "Set up now",
+      "ru": "Настроить сейчас",
+      "zh-Hant": "前往設定",
+      "ja": "今すぐ設定",
+      "ko": "지금 설정",
+      "de": "Jetzt einrichten",
+      "fr": "Configurer maintenant",
+      "es": "Configurar ahora",
+      "pt-BR": "Configurar agora"
+    },
+    "使用设备 ID 连接前，请在设置中填写自定义服务器的地址和端口。": {
+      "zh-Hans": "使用设备 ID 连接前，请在设置中填写自定义服务器的地址和端口。",
+      "en": "Enter your custom server address and port in Settings before connecting with a device ID.",
+      "ru": "Перед подключением по ID устройства укажите адрес и порт пользовательского сервера в настройках.",
+      "zh-Hant": "使用裝置 ID 連線前，請在設定中填寫自訂伺服器的位址和連接埠。",
+      "ja": "デバイス ID で接続する前に、設定でカスタムサーバーのアドレスとポートを入力してください。",
+      "ko": "기기 ID로 연결하기 전에 설정에서 사용자 지정 서버의 주소와 포트를 입력하세요.",
+      "de": "Geben Sie vor dem Verbinden per Geräte-ID in den Einstellungen die Adresse und den Port Ihres Servers ein.",
+      "fr": "Saisissez l’adresse et le port de votre serveur personnalisé dans les paramètres avant de vous connecter avec un ID d’appareil.",
+      "es": "Introduce la dirección y el puerto de tu servidor personalizado en Ajustes antes de conectarte con un ID de dispositivo.",
+      "pt-BR": "Insira o endereço e a porta do servidor personalizado nas configurações antes de conectar usando um ID de dispositivo."
     }
   },
   "desktop": {
@@ -13143,6 +13191,7 @@
       "需要密码",
       "静音",
       "音频",
+      "本项目地址",
       "项目主页",
       "验证密码中...",
       "验证尝试过于频繁，请稍后重试。",
@@ -13237,7 +13286,9 @@
       "都可以",
       "设置安全密码",
       "密码模式仅适用于 IP 直连",
-      "密码模式尚未更改，请检查安全密码是否已保存"
+      "密码模式尚未更改，请检查安全密码是否已保存",
+      "开源软件权利说明",
+      "许可与版权声明可离线查阅。"
     ],
     "android": [
       "NextDesk 基于 CrossDesk 二次开发，遵循 GPL-3.0-only，在适用法律允许的范围内不提供担保。",
@@ -13535,6 +13586,7 @@
       "隐私政策暂时无法读取，请拒绝联网并重新安装应用。",
       "静音",
       "音频",
+      "本项目地址",
       "项目主页",
       "预览可能包含远程电脑上的个人或工作信息。开启后，每次连接会自动将一张画面保存在本机并显示在最近连接中。你可以随时关闭并清除。",
       "高",
@@ -13908,6 +13960,7 @@
       "隐藏密码",
       "静音",
       "音频",
+      "本项目地址",
       "项目主页",
       "预览可能包含远程电脑上的个人或工作信息。开启后，每次连接会自动将一张画面保存在本机并显示在最近连接中。你可以随时关闭并清除。",
       "高",
@@ -14153,6 +14206,7 @@
       "源码与构建说明",
       "源码版本",
       "滚轮，上下滑动",
+      "本项目地址",
       "版本",
       "电脑",
       "画中画已关闭",
@@ -14202,6 +14256,9 @@
       "请等待当前文件发送完成",
       "请输入 9 位设备 ID",
       "自定义服务器",
+      "稍后配置",
+      "去配置",
+      "使用设备 ID 连接前，请在设置中填写自定义服务器的地址和端口。",
       "请先配置服务器",
       "请输入有效的服务器地址和端口",
       "请输入有效的访问密码",

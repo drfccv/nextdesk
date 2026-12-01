@@ -296,6 +296,7 @@
     <string name="text_554e957e8e3c00af" formatted="false">"La política de privacidad no se puede leer temporalmente. Rechace conectarse a Internet y reinstale la aplicación."</string>
     <string name="text_7db2e189ecb01065" formatted="false">"Silencio"</string>
     <string name="text_296c632ec857a0ba" formatted="false">"Audio"</string>
+    <string name="text_acbbcde7cc12b97f" formatted="false">"Repositorio del proyecto"</string>
     <string name="text_0cadb49096a382e0" formatted="false">"Sitio web del proyecto"</string>
     <string name="text_3beca60bd0c654f7" formatted="false">"Las vistas previas pueden contener información personal o laboral de la computadora remota. Después de encenderlo, cada conexión guardará automáticamente una imagen en la máquina y la mostrará en las conexiones recientes. Puedes cerrar y borrar en cualquier momento."</string>
     <string name="text_b1c27820fec23edb" formatted="false">"Alta"</string>

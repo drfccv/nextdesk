@@ -52,7 +52,7 @@ class NativeValidationTest(unittest.TestCase):
             "components": [
                 {
                     "id": "minirtc", "version": self.reviewed_revision,
-                    "source": {"kind": "repository", "url": metadata.MINIRTC_URL,
+                    "source": {"kind": "repository", "url": metadata.MINIRTC_UPSTREAM_URL,
                                "revision": self.reviewed_revision},
                     "documents": [{"path": str(self.notice.relative_to(self.root))}],
                 },
@@ -86,9 +86,9 @@ class NativeValidationTest(unittest.TestCase):
         self.verify()
         sources = metadata.component_sources(self.lock, current)
         self.assertEqual(sources["minirtc"]["version"], current)
-        self.assertEqual(sources["minirtc"]["sourceURL"], f"{metadata.MINIRTC_URL}/tree/{current}")
+        self.assertEqual(sources["minirtc"]["sourceURL"], f"{metadata.MINIRTC_FORK_URL}/tree/{current}")
         self.assertEqual(sources["opus"]["buildSourceURL"],
-                         f"{metadata.MINIRTC_URL}/tree/{current}/thirdparty/opus")
+                         f"{metadata.MINIRTC_FORK_URL}/tree/{current}/thirdparty/opus")
         self.assertEqual(self.lock, original_lock)
         self.assertEqual(self.bundle.read_bytes(), original_bundle)
 
@@ -131,7 +131,7 @@ class ComponentSourceTest(unittest.TestCase):
         lock = json.loads(lock_path.read_text())
         reviewed = copy.deepcopy(lock)
         revision = "a" * 40
-        base = f"{metadata.MINIRTC_URL}/tree/{revision}"
+        base = f"{metadata.MINIRTC_FORK_URL}/tree/{revision}"
         sources = metadata.component_sources(lock, revision)
         for name in ("minirtc", "inih", "webrtc"):
             self.assertEqual(sources[name], {"version": revision, "sourceURL": base})

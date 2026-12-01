@@ -296,6 +296,7 @@
     <string name="text_554e957e8e3c00af" formatted="false">"La politique de confidentialité ne peut pas être lue temporairement. Veuillez refuser de vous connecter à Internet et réinstaller l\'application."</string>
     <string name="text_7db2e189ecb01065" formatted="false">"Muet"</string>
     <string name="text_296c632ec857a0ba" formatted="false">"Audio"</string>
+    <string name="text_acbbcde7cc12b97f" formatted="false">"Dépôt du projet"</string>
     <string name="text_0cadb49096a382e0" formatted="false">"Site Web du projet"</string>
     <string name="text_3beca60bd0c654f7" formatted="false">"Les aperçus peuvent contenir des informations personnelles ou professionnelles provenant de l\'ordinateur distant. Après l\'avoir allumé, chaque connexion enregistrera automatiquement une image sur la machine et l\'affichera dans les connexions récentes. Vous pouvez fermer et effacer à tout moment."</string>
     <string name="text_b1c27820fec23edb" formatted="false">"Élevée"</string>

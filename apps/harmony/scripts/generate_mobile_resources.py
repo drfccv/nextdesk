@@ -23,14 +23,14 @@ def main(output=OUTPUT):
     spec = importlib.util.spec_from_file_location('android_notices', ROOT / 'apps/android/scripts/generate_notices.py')
     android = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(android)
-    catalog = json.loads((ROOT / 'apps/ios/CrossDeskMobile/Resources/ThirdPartyLicenses.json').read_text())
+    catalog = json.loads((ROOT / 'apps/ios/CrossDeskMobile/Resources/ThirdPartyLicenses.json').read_text(encoding='utf-8'))
     components = [dict(c) for c in catalog['components'] if c['id'] in android.COMPONENTS | {'crossdesk'}]
-    additions = json.loads((ROOT / 'apps/android/licenses/additional-notices.json').read_text())
+    additions = json.loads((ROOT / 'apps/android/licenses/additional-notices.json').read_text(encoding='utf-8'))
     components += [c for c in additions if c['id'] != 'android-ndk']
     native = Path(os.environ.get('DEVECO_SDK_HOME', '/Applications/DevEco-Studio.app/Contents/sdk')) / 'default/openharmony/native'
     components.append({'id': 'ohos-llvm', 'name': 'HarmonyOS LLVM runtime', 'license': 'Apache-2.0 WITH LLVM-exception',
         'version': 'SDK bundled', 'sourceURL': 'https://gitee.com/openharmony/third_party_llvm-project',
-        'documents': [{'title': 'LLVM NOTICE', 'text': (native / 'llvm/NOTICE').read_text()}]})
+        'documents': [{'title': 'LLVM NOTICE', 'text': (native / 'llvm/NOTICE').read_text(encoding='utf-8')}]})
     revision = git('rev-parse', 'HEAD')
     mini = git('rev-parse', 'HEAD', cwd=ROOT / 'deps/submodules/minirtc')
     repository = os.environ.get('NEXTDESK_SOURCE_URL', '').strip().rstrip('/')
@@ -76,7 +76,7 @@ def main(output=OUTPUT):
     for component in components:
         if component['id'] == 'crossdesk':
             component['sourceURL'] = source_archive or (source if not modified else '')
-            component['documents'] = [{'title': 'NextDesk — Modification and License Notice', 'text': fork_notice}, {'title': 'LICENSE', 'text': (ROOT / 'LICENSE').read_text()}, {'title': 'Open-source rights', 'text': notice}]
+            component['documents'] = [{'title': 'NextDesk — Modification and License Notice', 'text': fork_notice}, {'title': 'LICENSE', 'text': (ROOT / 'LICENSE').read_text(encoding='utf-8')}, {'title': 'Open-source rights', 'text': notice}]
         if component['id'] in {'minirtc', 'inih', 'webrtc'}:
             component.update(version=mini, sourceURL=f'https://github.com/drfccv/nextdesk/tree/{mini}' if not mini_modified else '')
         docs = []
@@ -88,7 +88,7 @@ def main(output=OUTPUT):
             target.write_bytes(content)
             docs.append({'title': doc['title'], 'asset': asset, 'sha256': hashlib.sha256(content).hexdigest()})
         component['documents'] = docs
-    (output / 'ThirdPartyLicenses.json').write_text(json.dumps({'schemaVersion': 1, 'components': components}, ensure_ascii=False, indent=2)+'\n')
+    (output / 'ThirdPartyLicenses.json').write_text(json.dumps({'schemaVersion': 1, 'components': components}, ensure_ascii=False, indent=2)+'\n', encoding='utf-8')
     documents = []
     for i, (title, path) in enumerate([
         ('鸿蒙构建说明', APP / 'README.md'), ('移动端功能对照', APP / 'MOBILE_PARITY.md'),
@@ -96,10 +96,10 @@ def main(output=OUTPUT):
         ('MiniRTC 构建配方', ROOT / 'deps/submodules/minirtc/xmake.lua'),
         ('OpenSSL 构建配方', ROOT / 'deps/submodules/minirtc/thirdparty/openssl/xmake.lua')]):
         if not path.exists(): continue
-        asset = f'about/build/{i}.txt'; target = output / asset; target.parent.mkdir(parents=True, exist_ok=True); target.write_text(path.read_text())
+        asset = f'about/build/{i}.txt'; target = output / asset; target.parent.mkdir(parents=True, exist_ok=True); target.write_text(path.read_text(encoding='utf-8'), encoding='utf-8')
         documents.append({'title': title, 'asset': asset})
     (output / 'SourceMetadata.json').write_text(json.dumps({'revision': revision, 'miniRTCRevision': mini, 'sourceURL': source,
-        'isModified': modified or mini_modified, 'correspondingSourceURL': source_archive, 'buildDocuments': documents}, ensure_ascii=False, indent=2)+'\n')
+        'isModified': modified or mini_modified, 'correspondingSourceURL': source_archive, 'buildDocuments': documents}, ensure_ascii=False, indent=2)+'\n', encoding='utf-8')
 
 
 if __name__ == '__main__':

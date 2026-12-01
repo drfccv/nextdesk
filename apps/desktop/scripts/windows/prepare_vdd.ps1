@@ -24,7 +24,8 @@ function Get-Archive([string]$localPath, [string]$url, [string]$name) {
         Copy-Item -LiteralPath $localPath -Destination $destination
     } else {
         Write-Host "Downloading $url"
-        Invoke-WebRequest -Uri $url -OutFile $destination -UseBasicParsing
+        Invoke-WebRequest -Uri $url -OutFile $destination -UseBasicParsing `
+            -MaximumRetryCount 3 -RetryIntervalSec 2
     }
     return $destination
 }

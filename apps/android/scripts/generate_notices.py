@@ -33,9 +33,9 @@ def write_pages(output, catalog, additional, revision, minirtc, repository):
             component['sourceURL'] = source
             component['documents'] = [
                 {'title': 'NextDesk — Modification and License Notice', 'text': (ROOT / 'NEXTDESK-NOTICE.txt').read_text(encoding='utf-8')},
-                {'title': 'LICENSE', 'text': (ROOT / 'LICENSE').read_text()},
+                {'title': 'LICENSE', 'text': (ROOT / 'LICENSE').read_text(encoding='utf-8')},
                 {'title': 'apps/android/licenses/OPEN_SOURCE_NOTICE.txt',
-                 'text': (ANDROID / 'licenses/OPEN_SOURCE_NOTICE.txt').read_text()},
+                 'text': (ANDROID / 'licenses/OPEN_SOURCE_NOTICE.txt').read_text(encoding='utf-8')},
             ]
         if component['id'] in {'minirtc', 'inih', 'webrtc'}:
             component.update(version=minirtc, sourceURL=mini_source)
@@ -59,7 +59,7 @@ def write_pages(output, catalog, additional, revision, minirtc, repository):
         asset = f'about/build/{index}.txt'
         target = output / asset
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(path.read_text(), encoding='utf-8')
+        target.write_text(path.read_text(encoding='utf-8'), encoding='utf-8')
         build_documents.append({'title': title, 'asset': asset})
     for component in components:
         if component['id'] in {'minirtc', 'glib', 'libnice', 'openfec', 'openh264', 'openssl3', 'svt-av1'}:
@@ -98,7 +98,7 @@ def main():
     output = ANDROID / 'app/build/generated/notices'
     output.mkdir(parents=True, exist_ok=True)
     (output / 'PRIVACY.md').write_text((ROOT / 'PRIVACY.md').read_text(encoding='utf-8'), encoding='utf-8')
-    catalog = json.loads((ROOT / 'apps/ios/CrossDeskMobile/Resources/ThirdPartyLicenses.json').read_text())
+    catalog = json.loads((ROOT / 'apps/ios/CrossDeskMobile/Resources/ThirdPartyLicenses.json').read_text(encoding='utf-8'))
     revision = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
     minirtc = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT / 'deps/submodules/minirtc', text=True).strip()
     repository = os.environ.get("NEXTDESK_SOURCE_URL", "").strip().rstrip("/")
@@ -113,7 +113,7 @@ def main():
         f'Source: {source}\n'
         'Build: apps/android/README.md; native source: deps/submodules/minirtc\n',
         (ROOT / 'NEXTDESK-NOTICE.txt').read_text(encoding='utf-8'),
-        (ROOT / 'LICENSE').read_text(),
+        (ROOT / 'LICENSE').read_text(encoding='utf-8'),
     ]
     for component in catalog['components']:
         if component['id'] not in COMPONENTS:
@@ -121,7 +121,7 @@ def main():
         parts.append(f"\n{component['name']} — {component['license']}\n{component['sourceURL']}\n")
         for document in component['documents']:
             parts.extend([document['title'], document['text']])
-    additional = json.loads((ANDROID / 'licenses/additional-notices.json').read_text())
+    additional = json.loads((ANDROID / 'licenses/additional-notices.json').read_text(encoding='utf-8'))
     for component in additional:
         parts.append(component['name']+' '+component['version'])
         for document in component['documents']:

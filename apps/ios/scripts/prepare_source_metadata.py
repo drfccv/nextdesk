@@ -50,7 +50,7 @@ def source_metadata(require_release=False, tag=None):
         raise ValueError("Release source must be a clean checkout of a version tag, with matching submodules")
     mini_revision = git("rev-parse", "HEAD", root=REPO / "deps/submodules/minirtc")
     lock_path = REPO / "apps/ios/licenses/sources.json"
-    lock = json.loads(lock_path.read_text())
+    lock = json.loads(lock_path.read_text(encoding='utf-8'))
     repository = os.environ.get("NEXTDESK_SOURCE_URL", "").strip().rstrip("/")
     ref = quote(tag if tag and not dirty else revision, safe="")
     return {

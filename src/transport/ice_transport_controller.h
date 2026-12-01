@@ -142,6 +142,7 @@ class IceTransportController
   }
   void FullIntraRequest(uint32_t media_ssrc);
   void FullIntraRequestAllVideoStreams();
+  int RequestRemoteVideoKeyFrame(const std::string& stream_name);
 
   void UpdateNetworkAvaliablity(bool network_available);
   void SetRelayPath(bool relay_path);

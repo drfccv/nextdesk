@@ -441,8 +441,12 @@ void IceTransport::OnIceStateChange(NiceAgent* agent, guint stream_id,
                nice_component_state_to_string(state));
     }
 
-    on_ice_status_change_(nice_component_state_to_string(state),
-                          remote_user_id_);
+    if (state == NICE_COMPONENT_STATE_READY && enable_srtp_) {
+      MaybeReportSecureReady();
+    } else {
+      on_ice_status_change_(nice_component_state_to_string(state),
+                            remote_user_id_);
+    }
   }
 }
 
@@ -568,6 +572,9 @@ void IceTransport::OnNewSelectedPair(NiceAgent* agent, guint stream_id,
   }
   if (relay) {
     LOG_INFO("Traversal using relay server");
+    if (previous == TraversalType::TP2P) {
+      LOG_INFO("ICE switched from P2P to relay without restarting media");
+    }
     if (previous != TraversalType::TRelay &&
         g_object_class_find_property(G_OBJECT_GET_CLASS(agent),
                                      "relay-upgrade-timeout") != nullptr) {
@@ -616,22 +623,26 @@ void IceTransport::ReportNetworkStats(MiniRtcNetTrafficStats& stats) {
 }
 
 void IceTransport::OnDtlsHandshakeDone(gpointer user_ptr) {
-  if (enable_srtp_) {
-    LOG_INFO("DTLS handshake done");
-    if (ice_transport_controller_) {
-      const int error =
-          ice_transport_controller_->OnDtlsHandshakeDone(user_ptr);
-      if (direct_policy_.enabled()) {
-        if (!ice_transport_controller_->IsSrtpActive()) {
-          if (direct_error_)
-            direct_error_(error ? static_cast<MiniRtcDirectError>(error)
-                                : MiniRtcDirectSrtpInstallFailed);
-          on_ice_status_change_("failed", remote_user_id_);
-        } else if (!secure_ready_reported_.exchange(true)) {
-          on_ice_status_change_("secure_ready", remote_user_id_);
-        }
-      }
-    }
+  if (is_closed_ || !enable_srtp_ || !ice_transport_controller_) return;
+  LOG_INFO("DTLS handshake done");
+  const int error = ice_transport_controller_->OnDtlsHandshakeDone(user_ptr);
+  if (!ice_transport_controller_->IsSrtpActive()) {
+    if (direct_policy_.enabled() && direct_error_)
+      direct_error_(error ? static_cast<MiniRtcDirectError>(error)
+                          : MiniRtcDirectSrtpInstallFailed);
+    on_ice_status_change_("failed", remote_user_id_);
+    return;
+  }
+  MaybeReportSecureReady();
+}
+
+void IceTransport::MaybeReportSecureReady() {
+  // The selected ICE pair and SRTP keys can become usable in either order.
+  // Application startup sends protected control data immediately on success.
+  if (component_state_tracker_.IsUsable() && ice_transport_controller_ &&
+      ice_transport_controller_->IsSrtpActive() &&
+      !secure_ready_reported_.exchange(true)) {
+    on_ice_status_change_("secure_ready", remote_user_id_);
   }
 }
 
@@ -955,11 +966,11 @@ int IceTransport::JoinTransmission() {
   LOG_INFO("Join transmission");
 
   if (use_trickle_ice_) {
+    // Publish the ICE credentials before sending any candidates. Gathering
+    // can then overlap the answer round trip and media negotiation.
     SendOffer();
-  } else {
-    GatherCandidates();
   }
-  return 0;
+  return GatherCandidates();
 }
 
 int IceTransport::GatherCandidates() {
@@ -991,6 +1002,14 @@ int IceTransport::SetRemoteSdp(const std::string& remote_sdp) {
   if (SupportsRelayUpgrade(remote_sdp) &&
       !SupportsRelayUpgrade(media_stream_sdp)) {
     media_stream_sdp += "\r\n" + std::string(kRelayUpgradeAttribute) + "\r\n";
+  }
+  if (HasIceAttribute(remote_sdp, kRelayReprobeAttribute) &&
+      !HasIceAttribute(media_stream_sdp, kRelayReprobeAttribute)) {
+    media_stream_sdp += "\r\n" + std::string(kRelayReprobeAttribute) + "\r\n";
+  }
+  if (HasIceAttribute(remote_sdp, kRelayRecoveryAttribute) &&
+      !HasIceAttribute(media_stream_sdp, kRelayRecoveryAttribute)) {
+    media_stream_sdp += "\r\n" + std::string(kRelayRecoveryAttribute) + "\r\n";
   }
   if (SupportsP2pEnhancement(remote_sdp) &&
       !SupportsP2pEnhancement(media_stream_sdp)) {
@@ -1846,6 +1865,13 @@ int IceTransport::RequestVideoKeyFrame(const std::string& stream_name) {
 
   ice_transport_controller_->FullIntraRequest(stream_name);
   return 0;
+}
+
+int IceTransport::RequestRemoteVideoKeyFrame(const std::string& stream_name) {
+  if (!component_state_tracker_.IsUsable() || !ice_transport_controller_ ||
+      (enable_srtp_ && !ice_transport_controller_->IsSrtpActive()))
+    return -1;
+  return ice_transport_controller_->RequestRemoteVideoKeyFrame(stream_name);
 }
 
 int IceTransport::UpdateVideoBitrateLimit(int max_bitrate_bps) {

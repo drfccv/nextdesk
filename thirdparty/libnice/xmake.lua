@@ -18,6 +18,12 @@ package("libnice")
         "314656b6d7ac276e867be3c308fc6f49255feae0aff9006861b0cd2ec110a774")
     add_patches("0.1.24", path.join(os.scriptdir(), "patches", "relay_ready_0.1.24.patch"),
         "4da37e42ebe8f02229c704e83e002747b483acca09b0fc7d0c5233783d87c1dc")
+    add_patches("0.1.24", path.join(os.scriptdir(), "patches", "relay_first_0.1.24.patch"),
+        "8d5d9078ba8d58cc238719637ddbe123b01c6091c012c1ca7e7b9a04456041c8")
+    add_patches("0.1.24", path.join(os.scriptdir(), "patches", "relay_reprobe_0.1.24.patch"),
+        "eebae365b9d6e3e5141f6d96bd68064301c93c1b4465e5568b7c081f4bcb2925")
+    add_configs("relay_reprobe_revision", {description = "Bounded late relay reprobe", default = "3", type = "string", readonly = true})
+    add_configs("relay_first_revision", {description = "Bounded relay-first checks, nomination and recovery", default = "2", type = "string", readonly = true})
     add_configs("relay_ready_revision", {description = "Nominated relay readiness and blocker diagnostics", default = "1", type = "string", readonly = true})
     add_configs("direct_peer_ipv6", {description = "Pinned IPv6 peer and link-local scope", default = true, type = "boolean", readonly = true})
     add_configs("direct_peer", {description = "Pinned LAN peer address boundary", default = true, type = "boolean", readonly = true})
@@ -41,6 +47,8 @@ package("libnice")
     add_configs("include_virtual_interfaces", {description = "Gather candidates from VPN/TUN interfaces", default = false, type = "boolean"})
 
     on_install(function (package)
+        assert(io.readfile("agent/agent.c"):find("relay-reprobe-interval", 1, true),
+            "MiniRTC libnice patches were not applied")
         -- libnice 0.1.24 still requests the older pkg-config API name.
         -- GUPnP IGD 1.6 retains the C API used by libnice and uses libsoup 3.
         io.replace("meson.build", "dependency('gupnp-igd-1.0',",
@@ -97,7 +105,8 @@ package("libnice")
 
         local opt = {}
         if package:is_plat("harmony") then
-            opt.host_machine = "system = 'linux'\ncpu_family = 'aarch64'\ncpu = 'aarch64'\nendian = 'little'"
+            local cpu = package:is_arch("x86_64", "x64") and "x86_64" or "aarch64"
+            opt.host_machine = ("system = 'linux'\ncpu_family = '%s'\ncpu = '%s'\nendian = 'little'"):format(cpu, cpu)
         end
         import("package.tools.meson").install(package, configs, opt)
     end)

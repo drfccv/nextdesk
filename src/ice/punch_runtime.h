@@ -64,6 +64,7 @@ class PunchRuntime {
   guint stream_;
   bool offer_, pool_ = false, stopped_ = false, draining_ = false;
   const bool retry_enabled_;
+  bool rebuilding_pool_ = false;
   uint32_t attempt_ = 0;
   uint64_t epoch_;
   const PunchConfig local_config_;
@@ -78,6 +79,7 @@ class PunchRuntime {
   NiceAddress base_{}, anchor_{};
   std::string peer_ip_;
   std::vector<Endpoint> endpoints_;
+  std::set<uint16_t> first_pool_ports_;
   std::vector<uint16_t> ports_;
   // Includes signalled peer ports and every sampled port across both attempts.
   std::set<uint16_t> excluded_ports_;
@@ -86,6 +88,10 @@ class PunchRuntime {
   std::map<uint32_t, Ack> ack_cache_;
   punch::ReplayWindow probe_replay_;
   uint32_t sequence_ = 1, promoted_ = 0;
+  uint32_t probe_attempts_ = 0, ack_attempts_ = 0;
+  uint32_t sends_accepted_ = 0, sends_blocked_ = 0, sends_failed_ = 0;
+  uint32_t received_ = 0, source_rejected_ = 0, auth_rejected_ = 0;
+  uint32_t probes_verified_ = 0, acks_verified_ = 0;
   std::unique_ptr<PunchRoundLease> lease_;
   std::unique_ptr<PunchProbeBudget> budget_;
   std::unique_ptr<PunchRoundRobin> schedule_;

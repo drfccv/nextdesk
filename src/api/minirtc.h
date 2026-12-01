@@ -890,6 +890,12 @@ MINIRTC_API int MiniRtcSetVideoSendPaused(
  */
 MINIRTC_API int MiniRtcRequestVideoKeyFrame(MiniRtcPeerPtr* peer_ptr, const char* stream_id);
 
+/// Start remote key-frame recovery for a named incoming video stream via RTCP.
+/// Returns 0 if an ICE receiver accepted the request, -1 if unavailable.
+/// The receiver rate-limits feedback and retries according to its recovery state.
+MINIRTC_API int MiniRtcRequestRemoteVideoKeyFrame(MiniRtcPeerPtr* peer_ptr,
+                                                const char* stream_id);
+
 /// Request local key frames for all outgoing video streams on current peers.
 /// Return values and asynchronous behavior follow MiniRtcRequestVideoKeyFrame.
 MINIRTC_API int MiniRtcRequestAllVideoKeyFrames(MiniRtcPeerPtr* peer_ptr);

@@ -46,7 +46,8 @@ package("svt-av1")
 
         if package:is_plat("harmony") then
             table.insert(configs, "-DCMAKE_SYSTEM_NAME=Linux")
-            table.insert(configs, "-DCMAKE_SYSTEM_PROCESSOR=aarch64")
+            local cpu = package:is_arch("x86_64", "x64") and "x86_64" or "aarch64"
+            table.insert(configs, "-DCMAKE_SYSTEM_PROCESSOR=" .. cpu)
             -- HarmonyOS deliberately does not export pthread_setaffinity_np.
             -- Use the same scheduler-managed worker path as Android.
             io.replace("Source/Lib/Codec/svt_threads.h",

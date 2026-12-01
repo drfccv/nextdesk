@@ -927,7 +927,7 @@ void RtpVideoReceiver::MaybeLogRecoveryStats(bool force) {
         fir_responses, fir_response_avg_ms, fir_response_max_ms,
         admission_stalls);
   } else {
-    LOG_DEBUG(
+    LOG_INFO(
         "Video recovery activity: channel={} media_ssrc={} interval_ms={} "
         "rtt_ms={} soft_deadline_ms={} soft_fir_delay_ms={} "
         "hard_deadline_ms={} completed_frames={} "

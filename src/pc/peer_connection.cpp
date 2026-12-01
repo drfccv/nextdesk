@@ -886,6 +886,16 @@ int PeerConnection::RequestVideoKeyFrame(const char* stream_id) {
   return ret;
 }
 
+int PeerConnection::RequestRemoteVideoKeyFrame(const char* stream_id) {
+  std::shared_lock lock(peer_connection_map_mutex_);
+  int result = -1;
+  for (const auto& [_, connection] : peer_connection_map_) {
+    if (connection && connection->RequestRemoteVideoKeyFrame(stream_id) == 0)
+      result = 0;
+  }
+  return result;
+}
+
 int PeerConnection::UpdateVideoBitrateLimit(const std::string& remote_id,
                                            int max_bitrate_bps) {
   std::shared_lock lock(peer_connection_map_mutex_);

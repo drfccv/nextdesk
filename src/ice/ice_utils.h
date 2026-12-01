@@ -18,6 +18,8 @@
 namespace minirtc {
 
 inline constexpr char kRelayUpgradeAttribute[] = "a=x-minirtc-relay-upgrade:1";
+inline constexpr char kRelayReprobeAttribute[] = "a=x-minirtc-relay-reprobe:1";
+inline constexpr char kRelayRecoveryAttribute[] = "a=x-minirtc-relay-recovery:1";
 inline constexpr char kP2pEnhancementAttribute[] =
     "a=x-minirtc-p2p-enhancement:1";
 // Advertise rfc5764 support; legacy or an absent attribute uses the old layout.

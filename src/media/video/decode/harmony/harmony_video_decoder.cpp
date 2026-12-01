@@ -63,6 +63,26 @@ int HarmonyVideoDecoder::Fallback(const char* reason) {
     Mime(type_), software_->GetDecoderName().c_str(), reason);
   return 0;
 }
+namespace {
+// The hardware decoder runs one to two frames behind at 1440p/120, so a queue
+// that is fed every arriving frame keeps growing and the picture trails the
+// input by hundreds of milliseconds. Skipping non-IDR input while a small
+// in-flight window is full bounds that latency without dropping key frames.
+bool LooksLikeKeyFrame(const uint8_t* data, size_t size) {
+  for (size_t i = 0; i + 4 < size; ++i) {
+    if (data[i] != 0 || data[i + 1] != 0) continue;
+    const size_t offset = data[i + 2] == 1 ? i + 3
+                          : (data[i + 2] == 0 && data[i + 3] == 1) ? i + 4 : 0;
+    if (offset == 0 || offset >= size) continue;
+    const int type = data[offset] & 0x1F;
+    if (type == 5 || type == 7) return true;
+    i = offset;
+  }
+  return false;
+}
+constexpr size_t kMaxInFlightFrames = 6;
+}  // namespace
+
 int HarmonyVideoDecoder::DecodeSoftware(std::unique_ptr<ReceivedFrame> frame, std::function<void(const DecodedFrame*)> callback) {
   return software_->Decode(std::move(frame), [this, callback = std::move(callback)](const DecodedFrame* output) {
     if (output && ++software_frames_ == 1) {
@@ -99,17 +119,55 @@ bool HarmonyVideoDecoder::Configure(int w, int h) {
     "Decoder selected: mode=hardware mime=%{public}s name=%{public}s size=%{public}dx%{public}d",
     Mime(type_), name_.c_str(), w, h);
   configured_width_ = w; configured_height_ = h; width_ = w; height_ = h;
-  failed_ = false; stop_ = false; output_ = std::thread([this] { Drain(); }); return true;
+  configured_at_us_ = clock_->CurrentTimeUs(); failed_ = false; stop_ = false; output_ = std::thread([this] { Drain(); }); return true;
 }
 void HarmonyVideoDecoder::RecoverAtKeyFrame() {
   std::lock_guard lock(mutex_);
-  if (!software_) Fallback("hardware decoder stopped producing frames");
+  if (software_ || !codec_) return;
+  // Flushing invalidated output indices the drain thread still owned, which
+  // tripped the failure path and pushed the session into software decoding.
+  // The hardware decoder is healthy (input waits stayed in single digits of
+  // milliseconds), so only drop stale bookkeeping and keep decoding on it.
+  {
+    std::lock_guard pending_lock(pending_mutex_);
+    pending_.clear();
+  }
 }
 
 int HarmonyVideoDecoder::Decode(std::unique_ptr<ReceivedFrame> frame, std::function<void(const DecodedFrame*)> callback) {
   std::lock_guard lock(mutex_);
   if (!initialized_ || !frame || !frame->Buffer() || !frame->Size() || frame->Size() > 8*1024*1024) return -1;
   if (software_) return DecodeSoftware(std::move(frame), std::move(callback));
+  // Diagnostic: how long a frame waited between arrival and decoder submission.
+  {
+    const auto now_us = clock_->CurrentTimeUs();
+    const auto received_us = frame->ReceivedTimestamp();
+    if (received_us > 0 && now_us > received_us) {
+      static std::atomic<uint64_t> frames{0}, waited_us{0};
+      const auto waited = static_cast<uint64_t>(now_us - received_us);
+      waited_us.fetch_add(waited);
+      const auto count = frames.fetch_add(1) + 1;
+      if (count % 120 == 0)
+        LOG_INFO("Decode queue: frames={} avg_wait_ms={}",
+                 count, waited_us.load() / count / 1000);
+    }
+  }
+  {
+    // Localize the client-side stall: input wait, decode, or presentation.
+    const auto now_us = clock_->CurrentTimeUs();
+    const auto arrived = frame->ReceivedTimestamp();
+    if (arrived > 0 && now_us > arrived) {
+      static std::atomic<uint64_t> n{0}, sum{0};
+      sum.fetch_add(static_cast<uint64_t>(now_us - arrived));
+      const auto c = n.fetch_add(1) + 1;
+      if (c % 120 == 0)
+        OH_LOG_Print(LOG_APP, LOG_INFO, 0, kLogTag,
+                     "Input wait avg=%{public}llu ms frames=%{public}llu",
+                     static_cast<unsigned long long>(sum.load() / c / 1000),
+                     static_cast<unsigned long long>(c));
+    }
+  }
+  const auto entered_us = clock_->CurrentTimeUs();
   int w = configured_width_, h = configured_height_;
   if (type_ == VideoCodecType::H264) { parser_.ParseBitstream(frame->Buffer(), frame->Size()); parser_.GetResolution(&w, &h); }
   else { Dav1dSequenceHeader header{}; if (dav1d_parse_sequence_header(&header, frame->Buffer(), frame->Size()) == 0) { w = header.max_width; h = header.max_height; } }
@@ -121,12 +179,30 @@ int HarmonyVideoDecoder::Decode(std::unique_ptr<ReceivedFrame> frame, std::funct
   }
   {
     std::lock_guard lock(pending_mutex_);
-    if (pending_.size() >= 64 || (!pending_.empty() && clock_->CurrentTimeUs() - pending_.begin()->second.submitted > 2'000'000)) {
-      HardwareFailure("output backlog or timeout", 0); failed_ = true;
+    // A deep in-flight window is a throughput symptom, not a hardware fault:
+    // falling back to software here turned 1440p into a ~25 fps software decode
+    // and multiplied latency. Only skip stale input and stay on hardware.
+    if (pending_.size() >= kMaxInFlightFrames && type_ == VideoCodecType::H264 &&
+               !LooksLikeKeyFrame(frame->Buffer(), frame->Size())) {
+      // Decoder throughput is the bottleneck; keep the window bounded.
+      static std::atomic<uint64_t> skipped{0};
+      const auto count = skipped.fetch_add(1) + 1;
+      if (count % 120 == 1)
+        LOG_INFO("Decoder backlog {} frames, skipped {} non-key input frames",
+                 pending_.size(), count);
+      return 0;
     }
   }
   uint32_t index = 0;
-  if (!failed_ && OH_VideoDecoder_QueryInputBuffer(codec_, &index, 10000) == AV_ERR_OK) {
+  // A busy decoder refuses input until an output buffer is returned. Retry
+  // instead of declaring failure: falling back to software decoding at 1440p
+  // is far worse than waiting a few milliseconds for a slot.
+  OH_AVErrCode input_status = AV_ERR_TRY_AGAIN_LATER;
+  for (int attempt = 0; attempt < 20 && !failed_; ++attempt) {
+    input_status = OH_VideoDecoder_QueryInputBuffer(codec_, &index, 5000);
+    if (input_status == AV_ERR_OK) break;
+  }
+  if (!failed_ && input_status == AV_ERR_OK) {
     auto* buffer = OH_VideoDecoder_GetInputBuffer(codec_, index);
     auto* bytes = buffer ? OH_AVBuffer_GetAddr(buffer) : nullptr;
     if (bytes && OH_AVBuffer_GetCapacity(buffer) >= static_cast<int64_t>(frame->Size())) {
@@ -135,7 +211,22 @@ int HarmonyVideoDecoder::Decode(std::unique_ptr<ReceivedFrame> frame, std::funct
       OH_AVCodecBufferAttr attr{}; attr.pts = pts; attr.size = static_cast<int32_t>(frame->Size());
       // Register metadata before handing the buffer to an asynchronous output thread.
       { std::lock_guard lock(pending_mutex_); pending_.emplace(pts, Pending{frame->CapturedTimestamp(), frame->ReceivedTimestamp(), clock_->CurrentTimeUs(), callback}); }
-      if (OH_AVBuffer_SetBufferAttr(buffer, &attr) == AV_ERR_OK && OH_VideoDecoder_PushInputBuffer(codec_, index) == AV_ERR_OK) return 0;
+      if (OH_AVBuffer_SetBufferAttr(buffer, &attr) == AV_ERR_OK &&
+      OH_VideoDecoder_PushInputBuffer(codec_, index) == AV_ERR_OK) {
+    const auto spent_us = clock_->CurrentTimeUs() - entered_us;
+    static std::atomic<uint64_t> n{0}, sum{0}, worst{0};
+    sum.fetch_add(static_cast<uint64_t>(spent_us));
+    uint64_t prior = worst.load();
+    while (spent_us > prior && !worst.compare_exchange_weak(prior, spent_us)) {}
+    const auto c = n.fetch_add(1) + 1;
+    if (c % 120 == 0)
+      OH_LOG_Print(LOG_APP, LOG_INFO, 0, kLogTag,
+                   "Decode call avg=%{public}llu ms worst=%{public}llu ms frames=%{public}llu",
+                   static_cast<unsigned long long>(sum.load() / c / 1000),
+                   static_cast<unsigned long long>(worst.load() / 1000),
+                   static_cast<unsigned long long>(c));
+    return 0;
+  }
     }
   }
   if (Fallback(failed_ ? "hardware output failed or timed out" : "hardware input submission failed") != 0) return -1;
@@ -147,11 +238,18 @@ void HarmonyVideoDecoder::Drain() {
     uint32_t index = 0;
     const auto status = OH_VideoDecoder_QueryOutputBuffer(codec_, &index, 10000);
     if (status == AV_ERR_TRY_AGAIN_LATER || status == AV_ERR_STREAM_CHANGED) continue;
-    if (status != AV_ERR_OK) { HardwareFailure("query output", status); failed_ = true; break; }
+    if (status != AV_ERR_OK) {
+      if (static_cast<int>(status) == 8) continue;  // AV_ERR_INVALID_STATE
+      HardwareFailure("query output", status); failed_ = true; break;
+    }
     const bool ok = Output(index);
     const auto released = OH_VideoDecoder_FreeOutputBuffer(codec_, index);
-    if (released != AV_ERR_OK || !ok) {
-      HardwareFailure(ok ? "release output" : "invalid output buffer or format", released); failed_ = true;
+    if (!ok) {
+      HardwareFailure("invalid output buffer or format", released); failed_ = true;
+    } else if (released != AV_ERR_OK && static_cast<int>(released) != 8) {
+      // 8 = AV_ERR_INVALID_STATE: a recovery flush invalidated the index we just
+      // rendered. Expected during recovery, not a hardware fault.
+      HardwareFailure("release output", released); failed_ = true;
     }
   }
 }

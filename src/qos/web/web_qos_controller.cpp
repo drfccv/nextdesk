@@ -225,7 +225,8 @@ bool WebQosController::OnTelemetry(int64_t lost, int64_t expected, int rtt_ms,
 }
 
 WebQosController::Budget WebQosController::Update(int64_t now_ms,
-                                                  int queue_ms) {
+                                                  int queue_ms,
+                                                  int frame_rate_limit) {
   if (now_ms - send_window_ms_ >= 1000) {
     const auto sent_bps = sent_bytes_ * 8000 / (now_ms - send_window_ms_);
     application_limited_ = sent_bps < budget_.network_bps * 0.65 && queue_ms < 50;
@@ -305,7 +306,10 @@ WebQosController::Budget WebQosController::Update(int64_t now_ms,
   budget_.max_fps = budget_.video_bps < 250000   ? 10
                     : budget_.video_bps < 700000 ? 20
                     : budget_.video_bps < 1800000 ? 30
-                                                : kMaxFrameRate;
+                    : budget_.video_bps < 4000000 ? kMaxFrameRate
+                    : budget_.video_bps < 6000000 ? 90
+                                                   : 120;
+  budget_.max_fps = std::min(budget_.max_fps, frame_rate_limit);
   if (budget_.decode_scale < 0.75)
     budget_.max_fps = std::min(budget_.max_fps, 30);
   last_update_ms_ = now_ms;

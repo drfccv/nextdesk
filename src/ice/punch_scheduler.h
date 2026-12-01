@@ -50,10 +50,12 @@ std::optional<punch::Json> MakePunchPlan(const punch::Json& offer,
                                          const punch::Json& answer);
 using PunchRandom = std::function<bool(uint32_t&)>;
 // Uniform sampling without replacement from unexcluded ports in 1024..65535;
-// return the randomly chosen subset in ascending order for probe scheduling.
+// Optional ICE port hints reserve up to a quarter of the budget for nearby
+// ports first. The remaining ports are sampled uniformly and sorted.
 std::vector<uint16_t> SamplePunchPorts(size_t count,
                                        const std::set<uint16_t>& exclude,
-                                       const PunchRandom& random);
+                                       const PunchRandom& random,
+                                       const std::set<uint16_t>& hints = {});
 bool SecurePunchRandom(uint32_t& value);
 struct PunchDeadlines {
   int64_t probe = 0, finish = 0;

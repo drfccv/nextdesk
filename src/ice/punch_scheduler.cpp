@@ -3,6 +3,7 @@
 #include <openssl/rand.h>
 
 #include <algorithm>
+#include <map>
 #include <tuple>
 
 #include "nat_traversal.h"
@@ -16,6 +17,7 @@ PunchMapping ClassifyPunchMapping(const PunchMappingSnapshot& s, uint64_t gen,
       s.samples.size() < 2 || s.samples.size() > 32)
     return PunchMapping::Unknown;
   std::set<std::string> servers;
+  std::map<std::pair<std::string, uint16_t>, uint16_t> mappings;
   std::set<uint16_t> ports;
   std::string ip;
   for (const auto& sample : s.samples) {
@@ -26,12 +28,19 @@ PunchMapping ClassifyPunchMapping(const PunchMappingSnapshot& s, uint64_t gen,
       return PunchMapping::Unknown;
     if (!ip.empty() && ip != sample.mapped_ip) return PunchMapping::Unknown;
     ip = sample.mapped_ip;
+    const auto [it, inserted] = mappings.emplace(
+        std::make_pair(sample.server_ip, sample.server_port),
+        sample.mapped_port);
+    // A changing response from the same destination cannot establish how
+    // the mapping depends on the destination.
+    if (!inserted && it->second != sample.mapped_port)
+      return PunchMapping::Unknown;
     servers.insert(sample.server_ip);
     ports.insert(sample.mapped_port);
   }
-  if (servers.size() < 2) return PunchMapping::Unknown;
-  return ports.size() == 1 ? PunchMapping::StableObserved
-                           : PunchMapping::DependentObserved;
+  if (ports.size() > 1) return PunchMapping::DependentObserved;
+  return servers.size() >= 2 ? PunchMapping::StableObserved
+                              : PunchMapping::Unknown;
 }
 std::optional<PunchMappingSnapshot> SelectPunchMapping(
     const std::vector<PunchMappingSnapshot>& snapshots,
@@ -101,7 +110,12 @@ std::optional<Json> PunchHello(const PunchMappingSnapshot& s,
   std::stable_sort(
       ordered.begin(), ordered.end(),
       [](const auto& a, const auto& b) { return a.sequence < b.sequence; });
-  std::vector<PunchMappingSample> selected{ordered.front()};
+  // Retain a port-preserving sample when one exists, including when it
+  // arrived after the samples that first established destination dependence.
+  const auto preserved = std::find_if(ordered.begin(), ordered.end(),
+      [&](const auto& sample) { return sample.mapped_port == s.local_port; });
+  std::vector<PunchMappingSample> selected{
+      preserved == ordered.end() ? ordered.front() : *preserved};
   for (const auto& v : ordered)
     if (v.mapped_port != selected.front().mapped_port) {
       selected.push_back(v);
@@ -160,8 +174,21 @@ std::optional<Json> MakePunchPlan(const Json& offer, const Json& answer) {
   else if (b == PunchMapping::StableObserved &&
            a == PunchMapping::DependentObserved)
     anchor_offer = false;
-  else
+  else if (a == PunchMapping::DependentObserved &&
+           b == PunchMapping::DependentObserved) {
+    const auto preserves_port = [](const Json& hello) {
+      return hello["samples"][0]["port"] == hello["base"]["port"];
+    };
+    const bool offer_preserves = preserves_port(offer);
+    const bool answer_preserves = preserves_port(answer);
+    if (!offer_preserves && !answer_preserves) return {};
+    // Reuse an actually observed endpoint as a bounded hypothesis. A NAT
+    // may still translate this port toward the peer, in which case ICE
+    // keeps the relay. The pool verifies this endpoint against remote ICE.
+    anchor_offer = offer_preserves;
+  } else {
     return {};
+  }
   auto budget = offer["budget"];
   for (auto it = budget.begin(); it != budget.end(); ++it) {
     const auto x = it.value().get<uint32_t>(),
@@ -198,14 +225,30 @@ bool SecurePunchRandom(uint32_t& value) {
 }
 std::vector<uint16_t> SamplePunchPorts(size_t count,
                                        const std::set<uint16_t>& exclude,
-                                       const PunchRandom& random) {
+                                       const PunchRandom& random,
+                                       const std::set<uint16_t>& hints) {
   if (!count || count > 1024 || !random) return {};
+  std::vector<uint16_t> priority;
+  auto used = exclude;
+  constexpr int kMaxHintDistance = 128;
+  for (int distance = 1;
+       distance <= kMaxHintDistance && priority.size() < count / 4;
+       ++distance) {
+    for (uint16_t hint : hints) {
+      for (int port : {hint - distance, hint + distance}) {
+        if (priority.size() < count / 4 && port >= 1024 && port <= 65535 &&
+            used.insert(static_cast<uint16_t>(port)).second)
+          priority.push_back(static_cast<uint16_t>(port));
+      }
+    }
+  }
+  const size_t random_count = count - priority.size();
   std::vector<uint16_t> ports;
   for (uint32_t p = 1024; p <= 65535; ++p)
-    if (!exclude.count(static_cast<uint16_t>(p)))
+    if (!used.count(static_cast<uint16_t>(p)))
       ports.push_back(static_cast<uint16_t>(p));
-  if (count > ports.size()) return {};
-  for (size_t i = 0; i < count; ++i) {
+  if (random_count > ports.size()) return {};
+  for (size_t i = 0; i < random_count; ++i) {
     const uint64_t bound = ports.size() - i, range = uint64_t{1} << 32;
     const uint64_t limit = range - range % bound;
     uint32_t value = 0;
@@ -220,11 +263,10 @@ std::vector<uint16_t> SamplePunchPorts(size_t count,
     if (!accepted) return {};
     std::swap(ports[i], ports[i + value % bound]);
   }
-  ports.resize(count);
-  // Sort only the sampled subset: preserve random coverage of the full range
-  // while probing its discrete ports in ascending order.
+  ports.resize(random_count);
   std::sort(ports.begin(), ports.end());
-  return ports;
+  priority.insert(priority.end(), ports.begin(), ports.end());
+  return priority;
 }
 PunchDeadlines MakePunchDeadlines(int64_t now, int64_t original,
                                   uint32_t duration, uint32_t reserve) {

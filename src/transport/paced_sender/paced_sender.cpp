@@ -19,7 +19,10 @@ webrtc::PacingController::Configuration LowLatencyPacingConfiguration(
   configuration.keyframe_flushing = true;
   // Desktop senders pause frame admission while the queue drains at the GCC
   // pacing rate. The short admission deadline must not accelerate large frames.
-  configuration.drain_large_queues = !bounded_video_queue;
+  // Screen-content pacing used to disable queue draining, so a pacer that fell
+  // behind never discarded stale packets and the picture drifted seconds behind
+  // the input. Draining keeps latency bounded; the cost is a dropped late frame.
+  configuration.drain_large_queues = true;
   return configuration;
 }
 

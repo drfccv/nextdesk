@@ -1,0 +1,10 @@
+MiniRTC for NextDesk
+
+This is a modified version of MiniRTC, with changes recorded on 2026-12-01.
+Upstream: https://github.com/kunkundi/minirtc
+The modifications cover connection scheduling and recovery, media handling,
+and platform build recipes. The Git history records the source changes.
+
+MiniRTC's original code and the NextDesk changes to that code are distributed
+under LGPL-3.0-only. Third-party code retains its own license. See LICENSE and
+THIRD_PARTY_NOTICES.md. Applicable upstream copyright notices are retained.

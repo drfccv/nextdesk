@@ -708,7 +708,7 @@ int VideoToolboxEncoder::Impl::SetTargetBitrate(int bitrate) {
 
 int VideoToolboxEncoder::Impl::SetTargetFrameRate(int frame_rate) {
   lock_guard<mutex> guard(lock_);
-  if (!session_ || frame_rate < 1 || frame_rate > 60) return -1;
+  if (!session_ || frame_rate < 1 || frame_rate > 120) return -1;
   if (frame_rate == max_fps_) return 0;
   CFNumberRef fps = CFNumberCreate(nullptr, kCFNumberIntType, &frame_rate);
   const OSStatus status = VTSessionSetProperty(

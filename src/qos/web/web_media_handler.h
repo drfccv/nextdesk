@@ -32,6 +32,7 @@ class WebMediaHandler final : public ::rtc::MediaHandler {
       uint32_t ssrc, std::shared_ptr<::rtc::RtcpSrReporter> reporter = nullptr);
   bool CanEncode(uint32_t ssrc);
   void SetFrameDeadline(int deadline_ms);
+  void SetFrameRateLimit(int frame_rate_limit);
   bool AdmitAudio(size_t payload_size);
   bool TakeKeyFrameRequest(uint32_t ssrc);
   WebQosController::Budget Budget(uint32_t ssrc = 0);
@@ -95,6 +96,7 @@ class WebMediaHandler final : public ::rtc::MediaHandler {
   bool media_started_ = false;
   int frame_deadline_ms_ = 250;
   WebQosController qos_;
+  int frame_rate_limit_ = WebQosController::kMaxFrameRate;
   WebQosController::Budget budget_;
   std::unordered_map<uint32_t, StreamState> streams_;
   std::deque<Packet> packets_;

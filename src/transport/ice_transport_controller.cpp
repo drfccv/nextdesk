@@ -675,9 +675,14 @@ uint32_t IceTransportController::AddVideoReceiveChannel(
     video_channel->SetFrameAdmissionFunc([weak_self, backlog](bool keyframe) {
       auto self = weak_self.lock();
       if (!self || !self->task_queue_decode_) return false;
-      const int queued = self->task_queue_decode_->PendingTasks();
-      if (queued >= kMaxDecodeBacklog) return false;
-      if (backlog->pending < kMaxDecodeBacklog) return true;
+      // The task queue keeps its last completed callable alive while idle, so
+      // PendingTasks() reports that retained slot as pending forever. Counting
+      // it against the budget made every admission fail once the queue went
+      // idle, which stalled frames in the receiver until a recovery deadline
+      // expired - hundreds of milliseconds of client-side latency.
+      const int queued = std::max(0, self->task_queue_decode_->PendingTasks() - 1);
+      if (queued > kMaxDecodeBacklog) return false;
+      if (backlog->pending <= kMaxDecodeBacklog) return true;
       // A decoder which lost its output callbacks needs a fresh IDR to
       // reset. Allow one recovery task after the normal output timeout.
       return keyframe && queued == 0 && backlog->pending == kMaxDecodeBacklog &&
@@ -1263,7 +1268,8 @@ void IceTransportController::MaybeDegradeResolutionOnEncodeTime(
   const bool balanced_screen_content =
       balanced &&
       media_config_.video_content_type == MiniRtcVideoContentType::ScreenContent;
-  constexpr int kCriticalFrameRate = 20;
+  const int critical_frame_rate = std::min(20, media_config_.max_frame_rate * 2 / 3);
+  const int severe_frame_rate = std::min(10, media_config_.max_frame_rate / 3);
   constexpr int kUpgradeProbeInputWaitMs = 5000;
   constexpr int kQueueBacklogSustainMs = 500;
   constexpr int kCriticalQueueBacklogSustainMs = 250;
@@ -1478,7 +1484,7 @@ void IceTransportController::MaybeDegradeResolutionOnEncodeTime(
   const bool startup_critical_encode_backlog_candidate =
       queue_delay_ms >= kCriticalQueueDelayMs &&
       (!context->encoded_frame_rate_ready ||
-       context->measured_encoded_frame_rate < kCriticalFrameRate);
+       context->measured_encoded_frame_rate < critical_frame_rate);
   if (startup_critical_encode_backlog_candidate) {
     ++context->encode_exceed_count;
   } else {
@@ -1889,7 +1895,7 @@ void IceTransportController::MaybeDegradeResolutionOnEncodeTime(
   const bool protection_emergency =
       sustained_critical_encode_backlog ||
       (context->encoded_frame_rate_ready &&
-       context->measured_encoded_frame_rate < kCriticalFrameRate &&
+       context->measured_encoded_frame_rate < critical_frame_rate &&
        sustained_encode_backlog);
   if (in_post_upgrade_protection && !protection_emergency) {
     return;
@@ -2058,10 +2064,10 @@ void IceTransportController::MaybeDegradeResolutionOnEncodeTime(
   int downgrade_steps = 1;
   if (!context->encoded_frame_rate_ready) {
     downgrade_steps = startup_critical_encode_backlog ? 3 : 1;
-  } else if (context->measured_encoded_frame_rate < 10 ||
+  } else if (context->measured_encoded_frame_rate < severe_frame_rate ||
              sustained_critical_encode_backlog) {
     downgrade_steps = 3;
-  } else if (context->measured_encoded_frame_rate < kCriticalFrameRate) {
+  } else if (context->measured_encoded_frame_rate < critical_frame_rate) {
     downgrade_steps = 2;
   }
 
@@ -2111,6 +2117,22 @@ void IceTransportController::MaybeDegradeResolutionOnEncodeTime(
   context->ResetEncoderQualityTracking();
   context->ResetEncodeQueueDelayTracking();
   context->post_upgrade_protection_until_ms = 0;
+}
+
+int IceTransportController::RequestRemoteVideoKeyFrame(
+    const std::string& stream_name) {
+  std::shared_ptr<MediaChannel> receiver;
+  {
+    std::shared_lock lock(stream_receivers_mutex_);
+    const auto found = stream_receivers_.find(stream_name);
+    if (found == stream_receivers_.end() || !found->second ||
+        found->second->type != StreamType::kVideo)
+      return -1;
+    receiver = found->second->transceiver;
+  }
+  if (!receiver) return -1;
+  receiver->RequestKeyFrame();
+  return 0;
 }
 
 void IceTransportController::FullIntraRequest() {
@@ -2713,11 +2735,42 @@ int IceTransportController::OnReceiveDataAckRtpPacket(
   return -1;
 }
 
+namespace {
+// An IDR (or the SPS that precedes it) must never be dropped, otherwise the
+// decoder stalls until the host sends the next one.
+bool LooksLikeKeyFrame(const uint8_t* data, size_t size) {
+  for (size_t i = 0; i + 4 < size; ++i) {
+    if (data[i] != 0 || data[i + 1] != 0) continue;
+    const size_t offset =
+        data[i + 2] == 1 ? i + 3 : (data[i + 2] == 0 && data[i + 3] == 1) ? i + 4 : 0;
+    if (offset == 0 || offset >= size) continue;
+    const int type = data[offset] & 0x1F;
+    if (type == 5 || type == 7) return true;
+    i = offset;
+  }
+  return false;
+}
+constexpr int kMaxQueuedVideoFrames = 4;
+}  // namespace
+
 void IceTransportController::OnReceiveCompleteFrame(
     std::unique_ptr<ReceivedFrame> received_frame, const std::string& channel_name,
     std::shared_ptr<DecodeReservation> reservation) {
   if (!task_queue_decode_) {
     LOG_ERROR("Decode task queue is nullptr");
+    return;
+  }
+  // A slower-than-source decoder otherwise grows an unbounded backlog and the
+  // picture trails the input by seconds. Past this depth only key frames may
+  // join the queue, which bounds latency while the queue drains.
+  if (received_frame && received_frame->Buffer() &&
+      task_queue_decode_->PendingTasks() > kMaxQueuedVideoFrames &&
+      !LooksLikeKeyFrame(received_frame->Buffer(), received_frame->Size())) {
+    static std::atomic<uint64_t> dropped{0};
+    const auto count = dropped.fetch_add(1) + 1;
+    if (count % 120 == 1)
+      LOG_INFO("Decode backlog {} frames, dropped {} stale frames",
+               task_queue_decode_->PendingTasks(), count);
     return;
   }
 
@@ -2729,6 +2782,19 @@ void IceTransportController::OnReceiveCompleteFrame(
     auto self = weak_self.lock();
     if (!self) {
       return;
+    }
+    if (received_frame && received_frame->ReceivedTimestamp() > 0) {
+      const auto now_us = self->webrtc_clock_->CurrentTime().us();
+      const auto arrived = received_frame->ReceivedTimestamp();
+      if (now_us > arrived) {
+        static std::atomic<uint64_t> n{0}, waited{0};
+        waited.fetch_add(static_cast<uint64_t>(now_us - arrived));
+        const auto count = n.fetch_add(1) + 1;
+        if (count % 120 == 0)
+          LOG_INFO("Decode task wait: frames={} avg_ms={} queued={}", count,
+                   waited.load() / count / 1000,
+                   self->task_queue_decode_->PendingTasks());
+      }
     }
 
     std::shared_ptr<MediaCodec> codec;
@@ -3625,8 +3691,15 @@ void IceTransportController::PostUpdates(webrtc::NetworkControlUpdate update) {
   }
 
   if (update.pacer_config && task_queue_pacer_ && paced_sender_) {
-    const DataRate data_rate = update.pacer_config->data_rate();
+    DataRate data_rate = update.pacer_config->data_rate();
     const DataRate pad_rate = update.pacer_config->pad_rate();
+    // A controller-chosen bitrate is the pacer's floor as well as the encoder's
+    // target. Without this the estimator keeps pacing at its 2.5 Mbit/s start
+    // value while the encoder emits more, and the pacer queue grows into
+    // hundreds of milliseconds of added latency.
+    const int user_limit = video_bitrate_limit_bps_;
+    if (user_limit > 0 && data_rate.bps() < user_limit)
+      data_rate = DataRate::BitsPerSec(user_limit);
     task_queue_pacer_->PostTask([this, data_rate, pad_rate]() {
       paced_sender_->SetPacingRates(data_rate, pad_rate);
     });
@@ -4097,8 +4170,12 @@ void IceTransportController::UpdateFecProtection() {
     const int64_t other =
         int64_t(audio) * 64000 + (data ? target_bitrate_ / 10 : 0);
     int64_t video_budget = std::max<int64_t>(0, target_bitrate_ - other);
+    // An explicit controller choice replaces the congestion-derived budget
+    // instead of only capping it: on a LAN the estimator keeps the target far
+    // below what the link and encoder can sustain, which read as 'the bitrate
+    // slider does nothing'.
     const int limit = video_bitrate_limit_bps_;
-    if (limit > 0) video_budget = std::min<int64_t>(video_budget, limit);
+    if (limit > 0) video_budget = limit;
     const int64_t share = video_budget / std::max(1, videos);
     for (const auto &item : stream_senders_) {
       const auto &c = item.second;

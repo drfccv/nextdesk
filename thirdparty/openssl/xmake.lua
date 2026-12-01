@@ -51,7 +51,8 @@ package("openssl3")
         -- Use the NDK archive indexer, never the host's ranlib.
         local envs = import("package.tools.autoconf").buildenvs(package)
         envs.RANLIB = envs.AR:gsub("llvm%-ar", "llvm-ranlib")
-        local configs = {"linux-aarch64", "no-shared", "no-tests", "no-module",
+        local target = package:is_arch("x86_64", "x64") and "linux-x86_64" or "linux-aarch64"
+        local configs = {target, "no-shared", "no-tests", "no-module",
             "--libdir=lib", "--prefix=" .. package:installdir(),
             "--openssldir=" .. package:installdir()}
         os.vrunv("./Configure", configs, {envs = envs})

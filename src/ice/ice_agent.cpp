@@ -340,6 +340,8 @@ int IceAgent::CreateIceAgent(nice_cb_state_changed_t on_state_changed,
         g_object_set(agent, "stun-servers", endpoints.c_str(), nullptr);
         g_signal_connect(agent, "stun-mapping", G_CALLBACK(OnStunMappingStatic),
                          this);
+        LOG_INFO("UDP punch STUN configuration endpoints={}",
+                 stun_endpoints.size());
         LOG_DEBUG("ICE same-socket STUN endpoints [{}]", endpoints);
       } else {
         const auto& endpoint = stun_endpoints.front();
@@ -634,6 +636,17 @@ std::string IceAgent::GenerateLocalSdp() {
       g_object_class_find_property(G_OBJECT_GET_CLASS(agent_.load()),
                                    "relay-upgrade-timeout") != nullptr) {
     local_sdp_ += std::string(kRelayUpgradeAttribute) + "\r\n";
+    if (!direct_policy_.enabled() && n_components_ == 1 &&
+        g_object_class_find_property(G_OBJECT_GET_CLASS(agent_.load()),
+                                     "relay-reprobe-interval")) {
+      local_sdp_ += std::string(kRelayReprobeAttribute) + "\r\n";
+    }
+    if (!direct_policy_.enabled() && n_components_ == 1 &&
+        turn_mode_ == MiniRtcTurnAutoUdpTcp &&
+        g_object_class_find_property(G_OBJECT_GET_CLASS(agent_.load()),
+                                     "relay-recovery")) {
+      local_sdp_ += std::string(kRelayRecoveryAttribute) + "\r\n";
+    }
     if (g_object_class_find_property(G_OBJECT_GET_CLASS(agent_.load()),
                                      "stun-servers") != nullptr) {
       local_sdp_ += std::string(kP2pEnhancementAttribute) + "\r\n";
@@ -744,6 +757,25 @@ int IceAgent::SetRemoteSdp(const std::string& remote_sdp) {
     g_object_set(agent_.load(), "relay-upgrade-timeout", upgrade ? 30000u : 0u,
                  nullptr);
   }
+  auto* agent = agent_.load();
+  if (g_object_class_find_property(G_OBJECT_GET_CLASS(agent),
+                                   "relay-reprobe-interval")) {
+    const bool reprobe = upgrade && n_components_ == 1 &&
+                         HasIceAttribute(remote_sdp, kRelayReprobeAttribute);
+    g_object_set(agent, "relay-reprobe-interval", reprobe ? 60000u : 0u,
+                 nullptr);
+  }
+  const bool relay_first = upgrade && n_components_ == 1 &&
+                           turn_mode_ == MiniRtcTurnAutoUdpTcp;
+  if (g_object_class_find_property(G_OBJECT_GET_CLASS(agent), "relay-first")) {
+    g_object_set(agent, "relay-first", static_cast<gboolean>(relay_first),
+                 nullptr);
+  }
+  if (g_object_class_find_property(G_OBJECT_GET_CLASS(agent), "relay-recovery")) {
+    g_object_set(agent, "relay-recovery", static_cast<gboolean>(
+        relay_first && HasIceAttribute(remote_sdp, kRelayRecoveryAttribute)),
+        nullptr);
+  }
   LOG_DEBUG("ICE relay upgrade peer_support={} forced_relay={} reliable={} window_ms={}",
            SupportsRelayUpgrade(remote_sdp), IsTurnForced(turn_mode_),
            use_reliable_ice_, upgrade ? 30000 : 0);
@@ -755,6 +787,9 @@ int IceAgent::SetRemoteSdp(const std::string& remote_sdp) {
       (enable_srtp_ || !fingerprints->punch_fingerprint.empty());
   punch_retry_supported_ =
       punch_remote_supported_ && SupportsUdpPunchRetry(remote_sdp);
+  LOG_INFO("UDP punch negotiation local={} peer={} enabled={} retry={}",
+           CanAdvertiseUdpPunch(), SupportsUdpPunch(remote_sdp),
+           punch_remote_supported_.load(), punch_retry_supported_.load());
   int ret = nice_agent_parse_remote_sdp(agent_, fingerprints->sdp.c_str());
   if (ret >= 0) {
     if (punch_remote_ufrag_.empty()) punch_remote_ufrag_ = remote_ufrag;
@@ -826,6 +861,7 @@ void IceAgent::OnStunMappingStatic(NiceAgent*, NiceCandidate* sample,
       std::to_string(sample->component_id) + "/" + base + ":" +
       std::to_string(nice_address_get_port(&sample->base_addr));
   NatMappingAnalysis analysis;
+  uint64_t socket_id = 0;
   {
     std::lock_guard<std::mutex> lock(self->nat_mutex_);
     if (!self->nat_samples_.count(key) && self->nat_samples_.size() >= 64)
@@ -858,6 +894,7 @@ void IceAgent::OnStunMappingStatic(NiceAgent*, NiceCandidate* sample,
         g_slist_free_full(
             candidates, reinterpret_cast<GDestroyNotify>(nice_candidate_free));
       }
+      socket_id = snapshot.socket;
       snapshot.samples.push_back(
           {snapshot.socket, snapshot.generation, server_ip, mapped,
            static_cast<uint16_t>(server_port),
@@ -873,10 +910,11 @@ void IceAgent::OnStunMappingStatic(NiceAgent*, NiceCandidate* sample,
     });
   }
   LOG_INFO(
-      "ICE STUN sample: sequence={} samples={} mapping={} "
-      "port_pattern={} step={}",
-      sequence, analysis.samples, analysis.mapping, analysis.port_pattern,
-      analysis.port_step);
+      "UDP punch STUN sample socket={} sequence={} destinations={} mapping={} "
+      "port_pattern={} preserves_port={}",
+      socket_id, sequence, analysis.samples, analysis.mapping,
+      analysis.port_pattern, nice_address_get_port(&sample->addr) ==
+                                 nice_address_get_port(&sample->base_addr));
   LOG_DEBUG("ICE STUN sample base={} server={}:{} mapped={}:{}", key, server_ip,
             server_port, mapped, nice_address_get_port(&sample->addr));
 }
@@ -1515,8 +1553,12 @@ void IceAgent::OnIceCheckStatusStatic(NiceAgent*, guint stream_id,
   // dispatching because the signal only owns it for the duration of this call.
   self->DispatchIceCallback(
       [stream_id, component_id, status = std::string(status)] {
-        LOG_INFO("ICE readiness stream={} component={}: {}", stream_id,
-                 component_id, status);
+        if (status.rfind("relay-reprobe ", 0) == 0) {
+          LOG_INFO("ICE relay reprobe {}", status.substr(sizeof("relay-reprobe ") - 1));
+        } else {
+          LOG_INFO("ICE readiness stream={} component={}: {}", stream_id,
+                   component_id, status);
+        }
       });
 }
 
@@ -1556,8 +1598,11 @@ void IceAgent::OnNiceStateChanged(guint stream_id, guint component_id,
   }
   if (state == NICE_COMPONENT_STATE_READY) {
     int64_t no_ready = 0;
-    punch_relay_ready_ms_.compare_exchange_strong(
-        no_ready, g_get_monotonic_time() / 1000);
+    if (punch_relay_ready_ms_.compare_exchange_strong(
+            no_ready, g_get_monotonic_time() / 1000)) {
+      // Evaluate once even if gathering produced no usable mapping samples.
+      punch_mapping_updated_ = true;
+    }
     // The backend's deadline query is READY-only. Remember its actual deadline
     // before late candidates can temporarily return ICE to CONNECTED; never
     // derive a fresh window from the time at which READY is restored.
@@ -1729,7 +1774,20 @@ gboolean IceAgent::PunchTickStatic(gpointer data) {
       // An unusable snapshot can be superseded by a later STUN observation.
       // Leave the timer idle until then, within the same relay upgrade window.
       self->punch_attempted_ = deadline <= now || chosen.has_value();
-      if (deadline > now && chosen && self->ExportPunchKeys(keys, generation)) {
+      if (deadline <= now) {
+        LOG_INFO("UDP punch relay upgrade window unavailable");
+      } else if (!chosen) {
+        LOG_INFO("UDP punch waiting for eligible same-socket STUN observations bases={}",
+                 snapshots.size());
+      }
+      if (deadline > now && chosen && !self->ExportPunchKeys(keys, generation)) {
+        LOG_INFO("UDP punch DTLS key export unavailable");
+      } else if (deadline > now && chosen) {
+        const bool same_address = chosen->local_ip == selected_ip;
+        LOG_INFO("UDP punch starting negotiation socket={} remaining_ms={} "
+                 "matches_relay_address={} matches_relay_socket={}",
+                 chosen->socket, deadline - now, same_address,
+                 same_address && chosen->local_port == selected_port);
         self->punch_runtime_ = std::make_unique<PunchRuntime>(
             self->agent_, self->stream_id_, self->punch_offer_peer_,
             self->punch_epoch_, self->punch_config_, keys, generation,

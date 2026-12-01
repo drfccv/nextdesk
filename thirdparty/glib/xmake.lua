@@ -178,7 +178,12 @@ _g_unix_mount_points_get_from_file (const char *path, uint64_t *time_out, size_t
         end
         local opt = {packagedeps = {"libintl", "libiconv", "libffi", "zlib"}}
         if package:is_plat("harmony") then
-            opt.host_machine = "system = 'linux'\ncpu_family = 'aarch64'\ncpu = 'aarch64'\nendian = 'little'"
+            local cpu = package:is_arch("x86_64", "x64") and "x86_64" or "aarch64"
+            opt.host_machine = ("system = 'linux'\ncpu_family = '%s'\ncpu = '%s'\nendian = 'little'"):format(cpu, cpu)
+            -- Same-CPU OHOS binaries still require the device libc and loader.
+            local cross_file = os.tmpfile() .. ".ini"
+            io.writefile(cross_file, "[properties]\nneeds_exe_wrapper = true\n")
+            table.insert(configs, "--cross-file=" .. cross_file)
         end
         if package:is_plat("iphoneos") then
             import("lib.detect.find_tool")

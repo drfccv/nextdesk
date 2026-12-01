@@ -12,7 +12,8 @@ package("libyuv")
         local configs = {"-DUNIT_TEST=OFF"}
         if package:is_plat("harmony") then
             table.insert(configs, "-DCMAKE_SYSTEM_NAME=Linux")
-            table.insert(configs, "-DCMAKE_SYSTEM_PROCESSOR=aarch64")
+            local cpu = package:is_arch("x86_64", "x64") and "x86_64" or "aarch64"
+            table.insert(configs, "-DCMAKE_SYSTEM_PROCESSOR=" .. cpu)
         end
         table.insert(configs, "-DCMAKE_BUILD_TYPE=" .. (package:debug() and "Debug" or "Release"))
 

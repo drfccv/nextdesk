@@ -32,7 +32,8 @@ package("dav1d")
 
         local opt = {}
         if package:is_plat("harmony") then
-            opt.host_machine = "system = 'linux'\ncpu_family = 'aarch64'\ncpu = 'aarch64'\nendian = 'little'"
+            local cpu = package:is_arch("x86_64", "x64") and "x86_64" or "aarch64"
+            opt.host_machine = ("system = 'linux'\ncpu_family = '%s'\ncpu = '%s'\nendian = 'little'"):format(cpu, cpu)
             opt.cflags = "-D_GNU_SOURCE"
         end
         opt.envs = meson.buildenvs(package)

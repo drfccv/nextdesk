@@ -157,6 +157,11 @@ bool WebMediaHandler::AdmitAudio(size_t payload_size) {
   return true;
 }
 
+void WebMediaHandler::SetFrameRateLimit(int frame_rate_limit) {
+  std::lock_guard lock(mutex_);
+  frame_rate_limit_ = frame_rate_limit;
+}
+
 void WebMediaHandler::SetFrameDeadline(int deadline_ms) {
   std::lock_guard lock(mutex_);
   frame_deadline_ms_ = std::clamp(deadline_ms, 250, 1000);
@@ -442,7 +447,7 @@ void WebMediaHandler::Run() {
     if (stopped_) break;
     const auto now = NowMs();
     const int delay = QueueDelayLocked(now);
-    if (media_started_) budget_ = qos_.Update(now, delay);
+    if (media_started_) budget_ = qos_.Update(now, delay, frame_rate_limit_);
     const double elapsed = std::clamp<int64_t>(now - previous, 0, 50) / 1000.0;
     previous = now;
     const double bytes_per_second = budget_.network_bps / 8.0;

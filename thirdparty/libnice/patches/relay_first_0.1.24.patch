@@ -1,0 +1,534 @@
+diff --git a/agent/agent-priv.h b/agent/agent-priv.h
+index cf82f61..f15fa11 100644
+--- a/agent/agent-priv.h
++++ b/agent/agent-priv.h
+@@ -160,6 +160,8 @@ struct _NiceAgent
+   NiceNominationMode nomination_mode; /* property: Nomination mode */
+   guint64 punch_next_id; /* handles never reused across stream restart */
+   guint relay_upgrade_timeout; /* negotiated MiniRTC extension, milliseconds */
++  gboolean relay_first;
++  gboolean relay_recovery;
+   gboolean support_renomination;  /* property: support RENOMINATION STUN attribute */
+   guint idle_timeout;             /* property: conncheck timeout before stop */
+ 
+diff --git a/agent/agent.c b/agent/agent.c
+index b7d7a1e..cd1d0ee 100644
+--- a/agent/agent.c
++++ b/agent/agent.c
+@@ -133,6 +133,8 @@ enum
+   PROP_ICE_TRICKLE,
+   PROP_SUPPORT_RENOMINATION,
+   PROP_RELAY_UPGRADE_TIMEOUT,
++  PROP_RELAY_FIRST,
++  PROP_RELAY_RECOVERY,
+   PROP_IDLE_TIMEOUT,
+   PROP_CONSENT_FRESHNESS,
+   PROP_CLOSE_FORCED,
+@@ -548,6 +550,16 @@ nice_agent_class_init (NiceAgentClass *klass)
+ 
+   /* MiniRTC extension. Enable only after both peers explicitly negotiate
+    * repeated regular nomination of higher-priority direct pairs. */
++  g_object_class_install_property (gobject_class, PROP_RELAY_RECOVERY,
++      g_param_spec_boolean ("relay-recovery", "Relay recovery",
++          "Allow recovery to the original relay after direct consent expires",
++          FALSE, G_PARAM_READWRITE));
++
++  g_object_class_install_property (gobject_class, PROP_RELAY_FIRST,
++      g_param_spec_boolean ("relay-first", "Relay first",
++          "Prefer a validated relay for initial nomination in upgrade mode",
++          FALSE, G_PARAM_READWRITE));
++
+   g_object_class_install_property (gobject_class, PROP_RELAY_UPGRADE_TIMEOUT,
+       g_param_spec_uint ("relay-upgrade-timeout", "Relay upgrade timeout",
+           "Background direct-check window after selecting a relay, in ms",
+@@ -1533,6 +1545,14 @@ nice_agent_get_property (
+       g_value_set_enum (value, agent->nomination_mode);
+       break;
+ 
++    case PROP_RELAY_RECOVERY:
++      g_value_set_boolean (value, agent->relay_recovery);
++      break;
++
++    case PROP_RELAY_FIRST:
++      g_value_set_boolean (value, agent->relay_first);
++      break;
++
+     case PROP_RELAY_UPGRADE_TIMEOUT:
+       g_value_set_uint (value, agent->relay_upgrade_timeout);
+       break;
+@@ -1797,6 +1817,14 @@ nice_agent_set_property (
+       agent->nomination_mode = g_value_get_enum (value);
+       break;
+ 
++    case PROP_RELAY_RECOVERY:
++      agent->relay_recovery = g_value_get_boolean (value);
++      break;
++
++    case PROP_RELAY_FIRST:
++      agent->relay_first = g_value_get_boolean (value);
++      break;
++
+     case PROP_RELAY_UPGRADE_TIMEOUT:
+       agent->relay_upgrade_timeout = g_value_get_uint (value);
+       break;
+diff --git a/agent/component.c b/agent/component.c
+index 3d66122..19ccf6b 100644
+--- a/agent/component.c
++++ b/agent/component.c
+@@ -527,6 +527,13 @@ nice_component_restart (NiceComponent *cmp, NiceAgent *agent)
+   cmp->selected_pair.priority = 0;
+   cmp->relay_upgrade_deadline = 0;
+   cmp->relay_upgrade_next_retry = 0;
++  cmp->relay_first_deadline = 0;
++  cmp->initial_remote_relay_checked = FALSE;
++  cmp->initial_local_relay_checked = FALSE;
++  cmp->relay_upgrade_not_before = 0;
++  cmp->has_backup_relay = FALSE;
++  cmp->relay_recovery_used = FALSE;
++  cmp->relay_recovery_deadline = 0;
+   cmp->ready_wait_started = 0;
+   cmp->ready_status_last_log = 0;
+   cmp->ready_status = 0;
+diff --git a/agent/component.h b/agent/component.h
+index 3d008f8..f39e4b4 100644
+--- a/agent/component.h
++++ b/agent/component.h
+@@ -176,6 +176,15 @@ struct _NiceComponent {
+   GSList *punch_endpoints; /* owned registry, sockets owned by sources */
+   gint64 relay_upgrade_deadline; /* zero until first relay selection */
+   gint64 relay_upgrade_next_retry;
++  gint64 relay_first_deadline;
++  gboolean initial_remote_relay_checked;
++  gboolean initial_local_relay_checked;
++  gint64 relay_upgrade_not_before;
++  NiceAddress backup_relay_local;
++  NiceAddress backup_relay_remote;
++  gboolean has_backup_relay;
++  gboolean relay_recovery_used;
++  gint64 relay_recovery_deadline;
+   gint64 ready_wait_started;
+   gint64 ready_status_last_log;
+   guint ready_status; /* zero until the first readiness evaluation */
+diff --git a/agent/conncheck.c b/agent/conncheck.c
+index 024b351..e9135e0 100644
+--- a/agent/conncheck.c
++++ b/agent/conncheck.c
+@@ -787,6 +787,69 @@ priv_conn_check_triggered_check (NiceAgent *agent, NiceStream *stream)
+ /* Background checks share the existing sockets, credentials and Ta pacing.
+  * They never clear the selected relay or restart ICE/DTLS. The extension is
+  * opt-in because RFC 8445 regular nomination normally stops after selection. */
++/* Bound both the initial wait for TURN and the relay's media head start. */
++#define NICE_RELAY_FIRST_GRACE_MS 600
++#define NICE_RELAY_FIRST_HOLD_MS 500
++#define NICE_RELAY_RECOVERY_SECONDS 4
++#define NICE_RELAY_RECOVERY_NOMINATION 1u
++
++static gboolean
++priv_check_pair_is_relay (CandidateCheckPair *pair)
++{
++  return pair->local->type == NICE_CANDIDATE_TYPE_RELAYED ||
++      pair->remote->type == NICE_CANDIDATE_TYPE_RELAYED;
++}
++
++/* Give the first UDP check in each relay direction a turn before ordinary
++ * checks and retransmits can fill the schedule. Existing triggered checks
++ * still run first and each check uses the same paced ICE transaction path. */
++static gboolean
++priv_conn_check_initial_relay (NiceAgent *agent, NiceStream *stream)
++{
++  NiceComponent *component;
++  CandidateCheckPair *local_relay = NULL;
++  CandidateCheckPair *remote_relay = NULL;
++  CandidateCheckPair *pair;
++  GSList *item;
++
++  if (!agent->relay_first || !agent->relay_upgrade_timeout ||
++      !agent->controlling_mode || agent->force_relay || agent->reliable ||
++      stream->n_components != 1 || agent->streams->next != NULL)
++    return FALSE;
++
++  component = nice_stream_find_component_by_id (stream, NICE_COMPONENT_TYPE_RTP);
++  if (!component || component->selected_pair.local ||
++      (component->initial_remote_relay_checked &&
++       component->initial_local_relay_checked))
++    return FALSE;
++
++  for (item = stream->conncheck_list; item; item = item->next) {
++    pair = item->data;
++    if ((pair->state != NICE_CHECK_WAITING && pair->state != NICE_CHECK_FROZEN) ||
++        pair->local->transport != NICE_CANDIDATE_TRANSPORT_UDP ||
++        pair->remote->transport != NICE_CANDIDATE_TRANSPORT_UDP)
++      continue;
++    if (!component->initial_remote_relay_checked &&
++        pair->remote->type == NICE_CANDIDATE_TYPE_RELAYED) {
++      remote_relay = pair;
++      break;
++    }
++    if (!local_relay && !component->initial_local_relay_checked &&
++        pair->local->type == NICE_CANDIDATE_TYPE_RELAYED)
++      local_relay = pair;
++  }
++
++  pair = remote_relay ? remote_relay : local_relay;
++  if (!pair)
++    return FALSE;
++
++  component->initial_remote_relay_checked |=
++      pair->remote->type == NICE_CANDIDATE_TYPE_RELAYED;
++  component->initial_local_relay_checked |=
++      pair->local->type == NICE_CANDIDATE_TYPE_RELAYED;
++  return priv_conn_check_initiate (agent, pair);
++}
++
+ static gboolean
+ priv_selected_pair_is_relay (NiceComponent *component)
+ {
+@@ -796,10 +859,20 @@ priv_selected_pair_is_relay (NiceComponent *component)
+        pair->remote->c.type == NICE_CANDIDATE_TYPE_RELAYED);
+ }
+ 
++static gboolean
++priv_is_backup_relay (NiceComponent *component, NiceCandidate *local,
++    NiceCandidate *remote)
++{
++  return component->has_backup_relay && local && remote &&
++      nice_address_equal (&local->addr, &component->backup_relay_local) &&
++      nice_address_equal (&remote->addr, &component->backup_relay_remote);
++}
++
+ static gboolean
+ priv_relay_upgrade_active (NiceAgent *agent, NiceComponent *component)
+ {
+   return agent->relay_upgrade_timeout > 0 && !agent->force_relay &&
++      !component->relay_recovery_used &&
+       agent->nomination_mode == NICE_NOMINATION_MODE_REGULAR &&
+       priv_selected_pair_is_relay (component) &&
+       component->relay_upgrade_deadline > g_get_monotonic_time ();
+@@ -848,6 +921,7 @@ priv_conn_check_tick_relay_upgrade (NiceAgent *agent, NiceStream *stream)
+       if (!priv_is_direct_upgrade (component, p))
+         continue;
+       if (agent->controlling_mode && !nominate_pending && p->valid &&
++          now >= component->relay_upgrade_not_before &&
+           !p->nominated && (p->state == NICE_CHECK_SUCCEEDED ||
+                            p->state == NICE_CHECK_DISCOVERED)) {
+         check = p->succeeded_pair ? p->succeeded_pair : p;
+@@ -964,6 +1038,7 @@ priv_conn_check_tick_stream_nominate (NiceAgent *agent, NiceStream *stream)
+           NiceComponent *component = i->data;
+           CandidateCheckPair *other_component_pair = NULL;
+           CandidateCheckPair *this_component_pair = NULL;
++          CandidateCheckPair *initial_relay_pair = NULL;
+           NiceCandidate *lcand1 = NULL;
+           NiceCandidate *rcand1 = NULL;
+           NiceCandidate *lcand2, *rcand2;
+@@ -994,8 +1069,15 @@ priv_conn_check_tick_stream_nominate (NiceAgent *agent, NiceStream *stream)
+                 p_waiting++;
+               else if (p->state == NICE_CHECK_IN_PROGRESS)
+                 p_inprogress++;
+-              if (p->valid)
++              if (p->valid) {
+                 p_valid++;
++                if (initial_relay_pair == NULL && !p->nominated &&
++                    priv_check_pair_is_relay (p)) {
++                  CandidateCheckPair *check = p->succeeded_pair ? p->succeeded_pair : p;
++                  if (check->state == NICE_CHECK_SUCCEEDED)
++                    initial_relay_pair = check;
++                }
++              }
+               if (p->valid &&
+                   p->local->type == NICE_CANDIDATE_TYPE_HOST &&
+                   p->remote->type == NICE_CANDIDATE_TYPE_HOST)
+@@ -1006,6 +1088,31 @@ priv_conn_check_tick_stream_nominate (NiceAgent *agent, NiceStream *stream)
+           if (already_done)
+             continue;
+ 
++          if (agent->relay_first && agent->relay_upgrade_timeout > 0 &&
++              !agent->force_relay && !agent->reliable &&
++              stream->n_components == 1 && agent->streams->next == NULL &&
++              component->selected_pair.local == NULL) {
++            gint64 now = g_get_monotonic_time ();
++            if (initial_relay_pair != NULL) {
++              initial_relay_pair->use_candidate_on_next_check = TRUE;
++              priv_add_pair_to_triggered_check_queue (agent, initial_relay_pair);
++              keep_timer_going = TRUE;
++              continue;
++            }
++            /* A TURN candidate can arrive by trickle after a direct check.
++             * Wait only after we have a valid direct option and configured
++             * local TURN, then fall back to standard nomination. */
++            if (p_valid > 0 && component->turn_servers != NULL) {
++              if (component->relay_first_deadline == 0)
++                component->relay_first_deadline = now +
++                    NICE_RELAY_FIRST_GRACE_MS * G_TIME_SPAN_MILLISECOND;
++              if (now < component->relay_first_deadline) {
++                keep_timer_going = TRUE;
++                continue;
++              }
++            }
++          }
++
+           /* Search for a nominated pair (or selected to be nominated pair)
+            * from another component of this stream.
+            */
+@@ -1256,6 +1363,9 @@ static gboolean priv_conn_check_tick_agent_locked (NiceAgent *agent,
+     stun_sent = priv_conn_check_triggered_check (agent, stream);
+   }
+ 
++  if (!stun_sent && agent->streams && agent->streams->next == NULL)
++    stun_sent = priv_conn_check_initial_relay (agent, agent->streams->data);
++
+   /* step: process ongoing STUN transactions */
+   for (i = agent->streams; i && !stun_sent; i = i->next) {
+     NiceStream *stream = i->data;
+@@ -1323,6 +1433,38 @@ static gboolean priv_conn_check_tick_agent_locked (NiceAgent *agent,
+   return TRUE;
+ }
+ 
++/* Only the controlling peer nominates a fresh check on the original relay.
++ * The controlled peer temporarily waits for that authenticated nomination. */
++static gboolean
++priv_begin_relay_recovery (NiceAgent *agent, NiceStream *stream,
++    NiceComponent *component)
++{
++  GSList *i;
++  if (!agent->relay_recovery || !component->has_backup_relay ||
++      component->relay_recovery_used || component->relay_recovery_deadline ||
++      priv_selected_pair_is_relay (component) || !component->have_local_consent)
++    return FALSE;
++
++  for (i = stream->conncheck_list; i; i = i->next) {
++    CandidateCheckPair *pair = i->data;
++    CandidateCheckPair *check;
++    if (pair->component_id != component->id || !pair->valid ||
++        !priv_is_backup_relay (component, pair->local, pair->remote))
++      continue;
++    check = pair->succeeded_pair ? pair->succeeded_pair : pair;
++    if (check->state != NICE_CHECK_SUCCEEDED)
++      continue;
++    component->relay_recovery_deadline = g_get_monotonic_time () +
++        NICE_RELAY_RECOVERY_SECONDS * G_TIME_SPAN_SECOND;
++    if (agent->controlling_mode) {
++      check->use_candidate_on_next_check = TRUE;
++      priv_add_pair_to_triggered_check_queue (agent, check);
++    }
++    return TRUE;
++  }
++  return FALSE;
++}
++
+ static gboolean priv_conn_remote_consent_tick_agent_locked (
+     NiceAgent *agent, gpointer pointer)
+ {
+@@ -1345,7 +1487,18 @@ static gboolean priv_conn_remote_consent_tick_agent_locked (
+   now = g_get_monotonic_time();
+   if (now - pair->remote_consent.last_received > consent_timeout) {
+     guint64 time_since = now - pair->remote_consent.last_received;
++    NiceStream *stream;
++    NiceComponent *component;
+     pair->remote_consent.have = FALSE;
++    if (agent_find_component (agent, pair->keepalive.stream_id,
++            pair->keepalive.component_id, &stream, &component) &&
++        priv_begin_relay_recovery (agent, stream, component)) {
++      agent_timeout_add_with_context (agent,
++          &pair->remote_consent.tick_source, "Relay recovery",
++          NICE_RELAY_RECOVERY_SECONDS * 1000,
++          priv_conn_remote_consent_tick_agent_locked, pair);
++      return FALSE;
++    }
+     nice_debug ("Agent %p : pair %p consent for stream/component %u/%u timed "
+          "out! -> FAILED.  Last consent received: %" G_GUINT64_FORMAT ".%" G_GUINT64_FORMAT "s ago",
+         agent, pair, pair->keepalive.stream_id, pair->keepalive.component_id,
+@@ -2143,7 +2296,12 @@ conn_check_update_selected_pair (NiceAgent *agent, NiceComponent *component,
+   g_assert (pair);
+   /* pair is expected to have the nominated flag */
+   g_assert (pair->nominated);
+-  if (pair->priority > component->selected_pair.priority) {
++  if (component->relay_recovery_used && !priv_check_pair_is_relay (pair))
++    return;
++  gboolean recovered = agent->relay_recovery &&
++      component->relay_recovery_deadline > g_get_monotonic_time () &&
++      priv_is_backup_relay (component, pair->local, pair->remote);
++  if (recovered || pair->priority > component->selected_pair.priority) {
+     gchar priority[NICE_CANDIDATE_PAIR_PRIORITY_MAX_SIZE];
+     nice_candidate_pair_priority_to_string (pair->priority, priority);
+     nice_debug ("Agent %p : changing SELECTED PAIR for component %u: %s:%s "
+@@ -2156,6 +2314,15 @@ conn_check_update_selected_pair (NiceAgent *agent, NiceComponent *component,
+     cpair.stun_priority = pair->stun_priority;
+     cpair.remote_consent.have = TRUE;
+ 
++    if (recovered) {
++      component->relay_recovery_used = TRUE;
++      component->relay_recovery_deadline = 0;
++    } else if (agent->relay_recovery && priv_selected_pair_is_relay (component) &&
++               !priv_check_pair_is_relay (pair)) {
++      component->backup_relay_local = component->selected_pair.local->c.addr;
++      component->backup_relay_remote = component->selected_pair.remote->c.addr;
++      component->has_backup_relay = TRUE;
++    }
+     nice_component_update_selected_pair (agent, component, &cpair);
+     if (agent->relay_upgrade_timeout && !agent->force_relay &&
+         priv_selected_pair_is_relay (component) &&
+@@ -2163,6 +2330,10 @@ conn_check_update_selected_pair (NiceAgent *agent, NiceComponent *component,
+       component->relay_upgrade_deadline = g_get_monotonic_time () +
+           (gint64) agent->relay_upgrade_timeout * 1000;
+       component->relay_upgrade_next_retry = g_get_monotonic_time ();
++      if (agent->relay_first)
++        component->relay_upgrade_not_before =
++            component->relay_upgrade_next_retry +
++            NICE_RELAY_FIRST_HOLD_MS * G_TIME_SPAN_MILLISECOND;
+     }
+ 
+     priv_conn_keepalive_tick_unlocked (agent);
+@@ -2653,7 +2824,8 @@ static CandidateCheckPair *priv_conn_check_add_for_candidate_pair_matched (
+ 
+   pair = priv_add_new_check_pair (agent, stream_id, component,
+       (NiceCandidateImpl *) local, (NiceCandidateImpl *) remote, initial_state);
+-  if (pair && !(component->punch_endpoints && component->state == NICE_COMPONENT_STATE_READY &&
++  if (pair && !(component->state == NICE_COMPONENT_STATE_READY &&
++      (agent->relay_first || component->punch_endpoints) &&
+       priv_relay_upgrade_active (agent, component))) {
+     if (component->state == NICE_COMPONENT_STATE_CONNECTED ||
+         component->state == NICE_COMPONENT_STATE_READY) {
+@@ -3169,13 +3341,20 @@ int conn_check_send (NiceAgent *agent, CandidateCheckPair *pair)
+ 
+   stun = priv_add_stun_transaction (pair);
+ 
+-  buffer_len = stun_usage_ice_conncheck_create (&component->stun_agent,
++  /* Put recovery before MESSAGE-INTEGRITY and identify the exact old path.
++   * A discovered candidate is rechecked via its original succeeded pair. */
++  CandidateCheckPair *result = pair->discovered_pair ? pair->discovered_pair : pair;
++  gboolean recovering = agent->relay_recovery && controlling && cand_use &&
++      component->relay_recovery_deadline > g_get_monotonic_time () &&
++      priv_is_backup_relay (component, result->local, result->remote);
++  buffer_len = stun_usage_ice_conncheck_create_with_nomination (&component->stun_agent,
+       &stun->message, stun->buffer, sizeof(stun->buffer),
+       uname, uname_len, password, password_len,
+       cand_use, controlling, pair->stun_priority,
+       agent->tie_breaker,
+       pair->local->foundation,
+-      agent_to_ice_compatibility (agent));
++      agent_to_ice_compatibility (agent),
++      recovering ? NICE_RELAY_RECOVERY_NOMINATION : 0);
+ 
+   nice_debug ("Agent %p: conncheck created %zd - %p", agent, buffer_len,
+       stun->message.buffer);
+@@ -3285,6 +3464,14 @@ static guint priv_prune_pending_checks (NiceAgent *agent, NiceStream *stream, Ni
+       continue;
+     }
+ 
++    if (component->relay_recovery_deadline > g_get_monotonic_time () &&
++        (priv_is_backup_relay (component, p->local, p->remote) ||
++         (p->discovered_pair && priv_is_backup_relay (component,
++             p->discovered_pair->local, p->discovered_pair->remote)))) {
++      i = next;
++      continue;
++    }
++
+     /* We do not remove a pair from the conncheck list if it is also in
+      * the triggered check queue.  This is not what suggests the ICE
+      * spec, but it proved to be more robust in the aggressive
+@@ -3416,7 +3603,9 @@ static gboolean priv_schedule_triggered_check (NiceAgent *agent, NiceStream *str
+                  * than the nominated pair requires to pursue the
+                  * conncheck
+                  */
+-                else if (component->state == NICE_COMPONENT_STATE_READY)
++                else if (component->state == NICE_COMPONENT_STATE_READY &&
++                         !(agent->relay_first &&
++                           priv_relay_upgrade_active (agent, component)))
+                   agent_signal_component_state_change (agent, stream->id,
+                       component->id, NICE_COMPONENT_STATE_CONNECTED);
+             }
+@@ -4743,6 +4932,22 @@ static gboolean conn_check_handle_renomination (NiceAgent *agent, NiceStream *st
+           agent, remote_str, nice_address_get_port (&remote_candidate->addr), nom_value);
+     }
+ 
++    if (agent->relay_recovery && nom_value == NICE_RELAY_RECOVERY_NOMINATION) {
++      /* The caller has verified STUN integrity using this stream's credentials.
++       * A late or replayed nomination can only select the original relay once. */
++      if (stun_message_get_class (req) != STUN_REQUEST ||
++          !stun_message_has_attribute (req, STUN_ATTRIBUTE_USE_CANDIDATE) ||
++          !component->have_local_consent || component->relay_recovery_used ||
++          priv_selected_pair_is_relay (component) ||
++          !priv_is_backup_relay (component, local_candidate, remote_candidate))
++        return TRUE;
++      component->relay_recovery_deadline = g_get_monotonic_time () +
++          NICE_RELAY_RECOVERY_SECONDS * G_TIME_SPAN_SECOND;
++      priv_mark_pair_nominated (agent, stream, component, local_candidate,
++          remote_candidate);
++      return TRUE;
++    }
++
+     /*
+      * If another pair is SELECTED, change this pair's priority to be greater than
+      * selected pair's priority so this pair gets SELECTED!
+diff --git a/stun/usages/ice.c b/stun/usages/ice.c
+index bc89a1c..33e3142 100644
+--- a/stun/usages/ice.c
++++ b/stun/usages/ice.c
+@@ -60,13 +60,13 @@
+ 
+ 
+ size_t
+-stun_usage_ice_conncheck_create (StunAgent *agent, StunMessage *msg,
++stun_usage_ice_conncheck_create_with_nomination (StunAgent *agent, StunMessage *msg,
+     uint8_t *buffer, size_t buffer_len,
+     const uint8_t *username, const size_t username_len,
+     const uint8_t *password, const size_t password_len,
+     bool cand_use, bool controlling, uint32_t priority,
+     uint64_t tie, const char *candidate_identifier,
+-    StunUsageIceCompatibility compatibility)
++    StunUsageIceCompatibility compatibility, uint32_t nomination)
+ {
+   StunMessageReturn val;
+ 
+@@ -93,6 +93,10 @@ stun_usage_ice_conncheck_create (StunAgent *agent, StunMessage *msg,
+       return 0;
+   }
+ 
++  if (nomination && stun_message_append32 (msg, STUN_ATTRIBUTE_NOMINATION,
++          nomination) != STUN_MESSAGE_RETURN_SUCCESS)
++    return 0;
++
+   if (username && username_len > 0) {
+     val = stun_message_append_bytes (msg, STUN_ATTRIBUTE_USERNAME,
+         username, username_len);
+@@ -139,6 +143,20 @@ stun_usage_ice_conncheck_create (StunAgent *agent, StunMessage *msg,
+ }
+ 
+ 
++size_t
++stun_usage_ice_conncheck_create (StunAgent *agent, StunMessage *msg,
++    uint8_t *buffer, size_t buffer_len,
++    const uint8_t *username, const size_t username_len,
++    const uint8_t *password, const size_t password_len,
++    bool cand_use, bool controlling, uint32_t priority,
++    uint64_t tie, const char *candidate_identifier,
++    StunUsageIceCompatibility compatibility)
++{
++  return stun_usage_ice_conncheck_create_with_nomination (agent, msg, buffer,
++      buffer_len, username, username_len, password, password_len, cand_use,
++      controlling, priority, tie, candidate_identifier, compatibility, 0);
++}
++
+ StunUsageIceReturn stun_usage_ice_conncheck_process (StunMessage *msg,
+     struct sockaddr_storage *addr, socklen_t *addrlen,
+     StunUsageIceCompatibility compatibility)
+diff --git a/stun/usages/ice.h b/stun/usages/ice.h
+index 561a0ce..ea57bc8 100644
+--- a/stun/usages/ice.h
++++ b/stun/usages/ice.h
+@@ -158,6 +158,15 @@ stun_usage_ice_conncheck_create (StunAgent *agent, StunMessage *msg,
+     uint64_t tie, const char *candidate_identifier,
+     StunUsageIceCompatibility compatibility);
+ 
++/* Internal helper for a re-nomination attribute covered by STUN integrity. */
++size_t stun_usage_ice_conncheck_create_with_nomination (StunAgent *agent,
++    StunMessage *msg, uint8_t *buffer, size_t buffer_len,
++    const uint8_t *username, size_t username_len,
++    const uint8_t *password, size_t password_len,
++    bool cand_use, bool controlling, uint32_t priority,
++    uint64_t tie, const char *candidate_identifier,
++    StunUsageIceCompatibility compatibility, uint32_t nomination);
++
+ 
+ /**
+  * stun_usage_ice_conncheck_process:

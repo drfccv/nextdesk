@@ -95,7 +95,8 @@ int DataChannelTransport::UpdateVideoSettings(
     MiniRtcVideoQuality quality, int frame_rate,
     MiniRtcVideoDegradationPreference preference) {
   if (quality < MiniRtcVideoQualityLow || quality > MiniRtcVideoQualityHigh ||
-      (frame_rate != 30 && frame_rate != 60) ||
+      (frame_rate != 30 && frame_rate != 60 && frame_rate != 90 &&
+       frame_rate != 120) ||
       preference > MiniRtcVideoDegradationPreference::Balanced)
     return -1;
   std::future<int> result;
@@ -152,6 +153,7 @@ int DataChannelTransport::UpdateVideoSettings(
             std::lock_guard admission_lock(stream->video_admission_mutex_);
             stream->video_frame_cadence_ = VideoFrameCadence();
           }
+          self->media_handler_->SetFrameRateLimit(frame_rate);
           self->video_frame_rate_limit_ = frame_rate;
           lock.unlock();
           self->RequestAllVideoKeyFrames();
@@ -245,7 +247,7 @@ int DataChannelTransport::SendVideoFrame(const MiniRtcVideoFrame* video_frame,
   }
   if (!media_handler_->CanEncode(stream->ssrc_)) return 0;
   const auto budget = media_handler_->Budget(stream->ssrc_);
-  // Shared capture can run at 60 fps; each controller negotiates its own cap.
+  // Shared capture may run faster; each controller negotiates its own cap.
   {
     std::lock_guard lock(stream->video_admission_mutex_);
     if (!stream->video_frame_cadence_.Accept(
@@ -322,7 +324,7 @@ int DataChannelTransport::SendVideoFrame(const MiniRtcVideoFrame* video_frame,
       stream->requested_frame_rate_ = effective_fps;
       codec->SetTargetFrameRate(effective_fps);
     }
-    // The bandwidth mapping must use the admitted FPS, not capture's 60 fps.
+    // Map bandwidth using the admitted FPS for this controller.
     // Keep the negotiated preference intact. MaintainResolution already maps
     // to the source dimensions, bounded by the selected quality tier.
     self->resolution_adapter_->SetPreferences(

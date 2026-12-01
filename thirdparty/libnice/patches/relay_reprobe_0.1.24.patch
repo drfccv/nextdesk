@@ -1,0 +1,343 @@
+diff --git a/agent/agent-priv.h b/agent/agent-priv.h
+--- a/agent/agent-priv.h
++++ b/agent/agent-priv.h
+@@ -160,6 +160,7 @@
+   NiceNominationMode nomination_mode; /* property: Nomination mode */
+   guint64 punch_next_id; /* handles never reused across stream restart */
+   guint relay_upgrade_timeout; /* negotiated MiniRTC extension, milliseconds */
++  guint relay_reprobe_interval; /* zero unless both peers support reprobe, ms */
+   gboolean relay_first;
+   gboolean relay_recovery;
+   gboolean support_renomination;  /* property: support RENOMINATION STUN attribute */
+diff --git a/agent/agent.c b/agent/agent.c
+--- a/agent/agent.c
++++ b/agent/agent.c
+@@ -133,6 +133,7 @@
+   PROP_ICE_TRICKLE,
+   PROP_SUPPORT_RENOMINATION,
+   PROP_RELAY_UPGRADE_TIMEOUT,
++  PROP_RELAY_REPROBE_INTERVAL,
+   PROP_RELAY_FIRST,
+   PROP_RELAY_RECOVERY,
+   PROP_IDLE_TIMEOUT,
+@@ -559,6 +560,11 @@
+       g_param_spec_boolean ("relay-first", "Relay first",
+           "Prefer a validated relay for initial nomination in upgrade mode",
+           FALSE, G_PARAM_READWRITE));
++
++  g_object_class_install_property (gobject_class, PROP_RELAY_REPROBE_INTERVAL,
++      g_param_spec_uint ("relay-reprobe-interval", "Relay reprobe interval",
++          "Base interval for bounded direct rechecks while relaying, in ms",
++          0, G_MAXUINT, 0, G_PARAM_READWRITE));
+ 
+   g_object_class_install_property (gobject_class, PROP_RELAY_UPGRADE_TIMEOUT,
+       g_param_spec_uint ("relay-upgrade-timeout", "Relay upgrade timeout",
+@@ -1553,6 +1559,10 @@
+       g_value_set_boolean (value, agent->relay_first);
+       break;
+ 
++    case PROP_RELAY_REPROBE_INTERVAL:
++      g_value_set_uint (value, agent->relay_reprobe_interval);
++      break;
++
+     case PROP_RELAY_UPGRADE_TIMEOUT:
+       g_value_set_uint (value, agent->relay_upgrade_timeout);
+       break;
+@@ -1823,6 +1833,10 @@
+ 
+     case PROP_RELAY_FIRST:
+       agent->relay_first = g_value_get_boolean (value);
++      break;
++
++    case PROP_RELAY_REPROBE_INTERVAL:
++      agent->relay_reprobe_interval = g_value_get_uint (value);
+       break;
+ 
+     case PROP_RELAY_UPGRADE_TIMEOUT:
+diff --git a/agent/component.h b/agent/component.h
+--- a/agent/component.h
++++ b/agent/component.h
+@@ -175,6 +175,12 @@
+   GList *turn_servers;             /* List of TurnServer objs */
+   GSList *punch_endpoints; /* owned registry, sockets owned by sources */
+   gint64 relay_upgrade_deadline; /* zero until first relay selection */
++  gint64 relay_selected_at;
++  gint64 relay_reprobe_next_network_check;
++  gint64 relay_reprobe_network_cooldown;
++  gchar *relay_reprobe_interfaces;
++  guint relay_reprobe_scheduled_rounds;
++  guint relay_reprobe_network_rounds;
+   gint64 relay_upgrade_next_retry;
+   gint64 relay_first_deadline;
+   gboolean initial_remote_relay_checked;
+diff --git a/agent/component.c b/agent/component.c
+--- a/agent/component.c
++++ b/agent/component.c
+@@ -380,6 +380,7 @@
+       (GDestroyNotify) nice_candidate_free);
+   cmp->remote_candidates = NULL;
+   nice_component_free_socket_sources (cmp);
++  g_clear_pointer (&cmp->relay_reprobe_interfaces, g_free);
+ 
+   while ((c = g_queue_pop_head (&cmp->incoming_checks)))
+     incoming_check_free (c);
+@@ -526,6 +527,12 @@
+   /* Reset the priority to 0 to make sure we get a new pair */
+   cmp->selected_pair.priority = 0;
+   cmp->relay_upgrade_deadline = 0;
++  cmp->relay_selected_at = 0;
++  cmp->relay_reprobe_next_network_check = 0;
++  cmp->relay_reprobe_network_cooldown = 0;
++  cmp->relay_reprobe_scheduled_rounds = 0;
++  cmp->relay_reprobe_network_rounds = 0;
++  g_clear_pointer (&cmp->relay_reprobe_interfaces, g_free);
+   cmp->relay_upgrade_next_retry = 0;
+   cmp->relay_first_deadline = 0;
+   cmp->initial_remote_relay_checked = FALSE;
+diff --git a/agent/punch.c b/agent/punch.c
+--- a/agent/punch.c
++++ b/agent/punch.c
+@@ -78,7 +78,8 @@
+   NiceComponent *c; gint64 result = 0;
+   agent_lock (a);
+   if (agent_find_component (a, sid, cid, NULL, &c) && active (a, c))
+-    result = c->relay_upgrade_deadline;
++    result = MIN (c->relay_upgrade_deadline, c->relay_selected_at +
++        (gint64) a->relay_upgrade_timeout * G_TIME_SPAN_MILLISECOND);
+   agent_unlock_and_emit (a);
+   return result;
+ }
+diff --git a/agent/conncheck.c b/agent/conncheck.c
+--- a/agent/conncheck.c
++++ b/agent/conncheck.c
+@@ -58,6 +58,7 @@
+ #include "conncheck.h"
+ #include "punch-priv.h"
+ #include "discovery.h"
++#include "interfaces.h"
+ #include "socket-priv.h"
+ #include "stun/stun5389.h"
+ #include "stun/usages/ice.h"
+@@ -885,6 +886,165 @@
+       pair->priority > component->selected_pair.priority &&
+       pair->local->type != NICE_CANDIDATE_TYPE_RELAYED &&
+       pair->remote->type != NICE_CANDIDATE_TYPE_RELAYED;
++}
++
++static gboolean
++priv_can_reprobe_relay (NiceAgent *agent, NiceComponent *component)
++{
++  return agent->relay_reprobe_interval && !agent->force_relay &&
++      !agent->reliable && !agent->direct_peer_ip &&
++      !component->relay_recovery_used && component->relay_selected_at &&
++      agent->nomination_mode == NICE_NOMINATION_MODE_REGULAR &&
++      component->state == NICE_COMPONENT_STATE_READY &&
++      priv_selected_pair_is_relay (component);
++}
++
++static void
++priv_reopen_direct_checks (NiceAgent *agent, NiceStream *stream,
++    NiceComponent *component, gint64 now, const gchar *reason)
++{
++  GSList *l, *r, *i;
++
++  if (!agent->relay_upgrade_timeout || component->relay_upgrade_deadline > now)
++    return;
++
++  component->relay_upgrade_deadline = now +
++      MIN (agent->relay_upgrade_timeout, 15000u) * G_TIME_SPAN_MILLISECOND;
++  component->relay_upgrade_next_retry = now;
++  component->relay_upgrade_not_before = now;
++
++  /* READY pruning can remove a pair before a later window. Recreate only
++   * missing UDP direct pairs, with the existing ICE credentials and pacing. */
++  for (l = component->local_candidates; l; l = l->next) {
++    NiceCandidate *local = l->data;
++    if (local->type != NICE_CANDIDATE_TYPE_HOST ||
++        local->transport != NICE_CANDIDATE_TRANSPORT_UDP)
++      continue;
++    for (r = component->remote_candidates; r; r = r->next) {
++      NiceCandidate *remote = r->data;
++      if (remote->type == NICE_CANDIDATE_TYPE_RELAYED ||
++          remote->type == NICE_CANDIDATE_TYPE_PEER_REFLEXIVE ||
++          remote->transport != NICE_CANDIDATE_TRANSPORT_UDP)
++        continue;
++      for (i = stream->conncheck_list; i; i = i->next) {
++        CandidateCheckPair *pair = i->data;
++        if (pair->local == local && pair->remote == remote)
++          break;
++      }
++      if (!i)
++        conn_check_add_for_candidate_pair (agent, stream->id, component,
++            local, remote);
++    }
++  }
++  gchar *status = g_strdup_printf ("relay-reprobe reason=%s scheduled=%u network=%u",
++      reason, component->relay_reprobe_scheduled_rounds,
++      component->relay_reprobe_network_rounds);
++  agent_signal_ice_check_status (agent, stream->id, component->id, status);
++  g_free (status);
++  priv_schedule_next (agent);
++}
++
++static gboolean
++priv_accept_network_reprobe (NiceAgent *agent, NiceComponent *component,
++    gint64 now)
++{
++  if (!priv_can_reprobe_relay (agent, component) ||
++      component->relay_reprobe_network_rounds >= 3 ||
++      now < component->relay_reprobe_network_cooldown)
++    return FALSE;
++  component->relay_reprobe_network_rounds++;
++  component->relay_reprobe_network_cooldown = now + 30 * G_TIME_SPAN_SECOND;
++  return TRUE;
++}
++
++static void
++priv_refresh_reprobe_addresses (NiceAgent *agent, NiceStream *stream,
++    NiceComponent *component, gint64 now)
++{
++  GList *addresses = nice_interfaces_get_local_ips (FALSE), *entry;
++  GString *snapshot = g_string_new (NULL);
++  guint added = 0;
++
++  addresses = g_list_sort (addresses, (GCompareFunc) g_strcmp0);
++  for (entry = addresses; entry; entry = entry->next) {
++    g_string_append (snapshot, entry->data);
++    g_string_append_c (snapshot, '\n');
++  }
++  const gboolean changed = component->relay_reprobe_interfaces &&
++      g_strcmp0 (component->relay_reprobe_interfaces, snapshot->str) != 0;
++  const gboolean refresh = changed &&
++      priv_accept_network_reprobe (agent, component, now);
++  if (refresh) {
++    priv_reopen_direct_checks (agent, stream, component, now, "local-address-change");
++    for (entry = addresses; entry && added < 4; entry = entry->next) {
++      NiceAddress address;
++      NiceCandidateImpl *candidate = NULL;
++      GSList *l;
++      nice_address_init (&address);
++      if (!nice_address_set_from_string (&address, entry->data) ||
++          nice_address_is_linklocal (&address))
++        continue;
++      for (l = component->local_candidates; l; l = l->next) {
++        const NiceCandidate *local = l->data;
++        if (local->type == NICE_CANDIDATE_TYPE_HOST &&
++            local->transport == NICE_CANDIDATE_TRANSPORT_UDP &&
++            nice_address_equal_no_port (&local->addr, &address))
++          break;
++      }
++      /* The peer learns this address from the authenticated connectivity
++       * check. Existing trickle ICE completion and the relay socket stay put. */
++      if (!l && discovery_add_local_host_candidate (agent, stream->id,
++              component->id, &address, NICE_CANDIDATE_TRANSPORT_UDP, FALSE,
++              &candidate) == HOST_CANDIDATE_SUCCESS)
++        added++;
++    }
++  }
++  /* Retain the prior snapshot during cooldown so a change is retried once
++   * the cooldown expires. An empty snapshot is valid while offline. */
++  if (!component->relay_reprobe_interfaces || refresh) {
++    g_free (component->relay_reprobe_interfaces);
++    component->relay_reprobe_interfaces = g_string_free (snapshot, FALSE);
++  } else {
++    g_string_free (snapshot, TRUE);
++  }
++  g_list_free_full (addresses, g_free);
++}
++
++static void
++priv_relay_reprobe_on_keepalive (NiceAgent *agent, NiceStream *stream,
++    NiceComponent *component, gint64 now, guint64 *next_tick)
++{
++  static const guint retry_offsets[] = { 1, 3, 8 };
++  guint round = component->relay_reprobe_scheduled_rounds;
++
++  if (!priv_can_reprobe_relay (agent, component))
++    return;
++  if (round < G_N_ELEMENTS (retry_offsets)) {
++    gint64 due = component->relay_selected_at +
++        (gint64) retry_offsets[round] * agent->relay_reprobe_interval *
++        G_TIME_SPAN_MILLISECOND;
++    if (now >= due) {
++      /* Coalesce rounds missed during sleep instead of firing a burst. */
++      while (++round < G_N_ELEMENTS (retry_offsets) &&
++          now >= component->relay_selected_at +
++              (gint64) retry_offsets[round] * agent->relay_reprobe_interval *
++              G_TIME_SPAN_MILLISECOND);
++      component->relay_reprobe_scheduled_rounds = round;
++      priv_reopen_direct_checks (agent, stream, component, now, "scheduled");
++    }
++    if (round < G_N_ELEMENTS (retry_offsets))
++      *next_tick = MIN (*next_tick, (guint64) (component->relay_selected_at +
++          (gint64) retry_offsets[round] * agent->relay_reprobe_interval *
++          G_TIME_SPAN_MILLISECOND));
++  }
++  if (component->relay_reprobe_network_rounds < 3) {
++    if (now >= component->relay_reprobe_next_network_check) {
++      component->relay_reprobe_next_network_check = now + 5 * G_TIME_SPAN_SECOND;
++      priv_refresh_reprobe_addresses (agent, stream, component, now);
++    }
++    *next_tick = MIN (*next_tick,
++        (guint64) component->relay_reprobe_next_network_check);
++  }
+ }
+ 
+ static gboolean
+@@ -1636,6 +1796,7 @@
+     NiceStream *stream = i->data;
+     for (j = stream->components; j; j = j->next) {
+       NiceComponent *component = j->data;
++      priv_relay_reprobe_on_keepalive (agent, stream, component, now, &min_next_tick);
+       if (component->selected_pair.local != NULL) {
+ 	CandidatePair *p = &component->selected_pair;
+ 
+@@ -2327,9 +2488,10 @@
+     if (agent->relay_upgrade_timeout && !agent->force_relay &&
+         priv_selected_pair_is_relay (component) &&
+         component->relay_upgrade_deadline == 0) {
+-      component->relay_upgrade_deadline = g_get_monotonic_time () +
+-          (gint64) agent->relay_upgrade_timeout * 1000;
+-      component->relay_upgrade_next_retry = g_get_monotonic_time ();
++      component->relay_selected_at = g_get_monotonic_time ();
++      component->relay_upgrade_deadline = component->relay_selected_at +
++          (gint64) agent->relay_upgrade_timeout * G_TIME_SPAN_MILLISECOND;
++      component->relay_upgrade_next_retry = component->relay_selected_at;
+       if (agent->relay_first)
+         component->relay_upgrade_not_before =
+             component->relay_upgrade_next_retry +
+@@ -2825,7 +2987,8 @@
+   pair = priv_add_new_check_pair (agent, stream_id, component,
+       (NiceCandidateImpl *) local, (NiceCandidateImpl *) remote, initial_state);
+   if (pair && !(component->state == NICE_COMPONENT_STATE_READY &&
+-      (agent->relay_first || component->punch_endpoints) &&
++      (agent->relay_first || agent->relay_reprobe_interval ||
++       component->punch_endpoints) &&
+       priv_relay_upgrade_active (agent, component))) {
+     if (component->state == NICE_COMPONENT_STATE_CONNECTED ||
+         component->state == NICE_COMPONENT_STATE_READY) {
+@@ -3604,7 +3767,7 @@
+                  * conncheck
+                  */
+                 else if (component->state == NICE_COMPONENT_STATE_READY &&
+-                         !(agent->relay_first &&
++                         !((agent->relay_first || agent->relay_reprobe_interval) &&
+                            priv_relay_upgrade_active (agent, component)))
+                   agent_signal_component_state_change (agent, stream->id,
+                       component->id, NICE_COMPONENT_STATE_CONNECTED);
+@@ -5359,6 +5522,15 @@
+         agent_signal_initial_binding_request_received (agent, stream);
+ 
+       if (remote_candidate == NULL) {
++        if (priority > 0 && local_candidate &&
++            local_candidate->type != NICE_CANDIDATE_TYPE_RELAYED &&
++            local_candidate->transport == NICE_CANDIDATE_TRANSPORT_UDP &&
++            component->relay_upgrade_deadline <= g_get_monotonic_time ()) {
++          const gint64 now = g_get_monotonic_time ();
++          if (priv_accept_network_reprobe (agent, component, now))
++            priv_reopen_direct_checks (agent, stream, component, now,
++                "peer-address-change");
++        }
+ 	nice_debug ("Agent %p : No matching remote candidate for incoming "
+             "check -> peer-reflexive candidate.", agent);
+ 	remote_candidate = discovery_learn_remote_peer_reflexive_candidate (

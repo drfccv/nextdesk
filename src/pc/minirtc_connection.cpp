@@ -116,6 +116,11 @@ int MiniRtcConnection::RequestVideoKeyFrame(const char* stream_id) {
   return ice_transport_->RequestVideoKeyFrame(stream_id ? stream_id : "");
 }
 
+int MiniRtcConnection::RequestRemoteVideoKeyFrame(const char* stream_id) {
+  return ice_transport_ ? ice_transport_->RequestRemoteVideoKeyFrame(stream_id)
+                        : -1;
+}
+
 int MiniRtcConnection::UpdateVideoBitrateLimit(int max_bitrate_bps) {
   return ice_transport_ ? ice_transport_->UpdateVideoBitrateLimit(max_bitrate_bps) : -1;
 }
@@ -279,11 +284,7 @@ void MiniRtcConnection::ProcessIceWorkMsg(const IceWorkMsg& msg) {
         ice_transport_->AddDataStream(stream_id_kv.first, stream_id_kv.second);
       }
 
-      if (info_.trickle_ice) {
-        ice_transport_->SendOffer();
-      } else {
-        ice_transport_->GatherCandidates();
-      }
+      ice_transport_->JoinTransmission();
       FlushRemoteIceCandidates();
 
       break;
@@ -375,10 +376,6 @@ void MiniRtcConnection::ProcessIceWorkMsg(const IceWorkMsg& msg) {
           if (info_.direct_policy.enabled())
             on_ice_status_change_("failed", remote_user_id);
           break;
-        }
-
-        if (info_.trickle_ice) {
-          ice_transport_->GatherCandidates();
         }
       }
 

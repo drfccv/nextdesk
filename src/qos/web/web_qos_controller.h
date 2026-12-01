@@ -48,7 +48,8 @@ class WebQosController {
   bool OnTelemetry(int64_t lost, int64_t expected, int rtt_ms,
                    double jitter_buffer_ms, double decode_ms, double fps,
                    bool frozen, int64_t now_ms, int received_bps = 0);
-  Budget Update(int64_t now_ms, int queue_ms);
+  Budget Update(int64_t now_ms, int queue_ms,
+                int frame_rate_limit = kMaxFrameRate);
 
  private:
   void UpdateNetworkFeedback(int64_t lost, int64_t expected, int rtt_ms,

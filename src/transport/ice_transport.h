@@ -97,6 +97,7 @@ class IceTransport {
                      const std::string& stream_name);
 
   int RequestVideoKeyFrame(const std::string& stream_name);
+  int RequestRemoteVideoKeyFrame(const std::string& stream_name);
 
   int RequestAllVideoKeyFrames();
   int UpdateVideoBitrateLimit(int max_bitrate_bps);
@@ -184,6 +185,7 @@ class IceTransport {
                        guint size, gchar* buffer, gpointer user_ptr);
 
   void OnDtlsHandshakeDone(gpointer user_ptr);
+  void MaybeReportSecureReady();
 
   bool ParseRtcpPacket(const uint8_t* buffer, size_t size,
                        RtcpPacketInfo* rtcp_packet_info);

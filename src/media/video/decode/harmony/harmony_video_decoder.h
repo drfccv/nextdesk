@@ -45,6 +45,7 @@ class HarmonyVideoDecoder final : public MediaCodec {
   int configured_width_ = 0, configured_height_ = 0;
   std::atomic<int> width_{0}, height_{0};
   int64_t next_pts_ = 0;
+  int64_t configured_at_us_ = 0;
   uint64_t hardware_frames_ = 0, software_frames_ = 0;
   std::map<int64_t, Pending> pending_;
   std::string name_;
